@@ -16,6 +16,8 @@ import {
   settings,
   Spinner,
   Stack,
+  Tab,
+  Tabs,
   Text,
   Tree,
   update,
@@ -677,44 +679,50 @@ function showView(next: 'errors' | 'console' | 'git'): void {
   if (next !== 'git') void pollUnity(true)
 }
 
-function FilterBar() {
+type TabValue = 'all' | 'changed' | 'git' | 'errors' | 'console'
+
+function currentTab(): TabValue {
+  const v = read(view)
+  return v === 'scripts' ? (read(changedOnly) ? 'changed' : 'all') : v
+}
+
+function chooseTab(next: string): void {
+  if (next === 'all' || next === 'changed') setChangedOnly(next === 'changed')
+  else if (next !== currentTab()) showView(next as 'git' | 'errors' | 'console')
+}
+
+/** All / Changed / Git / Errors / Console as tabs; the chosen one holds the body. */
+function ViewTabs({ children }: { children?: unknown }) {
   const g = read(git)
-  const current = read(view)
-  const active = current === 'scripts' && read(changedOnly)
-  const all = current === 'scripts' && !read(changedOnly)
+  const current = currentTab()
   const errors = errorCount()
   const connected = !!read(unityEditor)?.connected
   const count = g.state === 'ready' && g.answer.status === 'ok' ? g.answer.count : null
   const off = gitUnavailable(g)
+  const changes = gitCount()
+  const body = (value: TabValue) => (current === value ? (children as never) : null)
   return (
-    <Row gap="xs" wrap>
-      <Button size="sm" variant={all ? 'solid' : 'ghost'} icon="layers" onPress={() => setChangedOnly(false)}>
-        All
-      </Button>
-      <Button
-        size="sm"
-        variant={active ? 'solid' : 'ghost'}
-        disabled={off !== null && !active}
-        tooltip={off ? `${off.title}. ${off.text}` : 'Uncommitted script changes, on disk and staged'}
-        icon="branch"
-        onPress={() => setChangedOnly(true)}
-      >
-        {count === null ? 'Changed' : `Changed · ${count}`}
-      </Button>
+    <Tabs label="View" value={current} onChange={chooseTab}>
+      <Tab value="all" label="All" icon="layers">
+        {body('all')}
+      </Tab>
+      <Tab value="changed" label={count === null ? 'Changed' : `Changed · ${count}`} icon="edit" disabled={off !== null && current !== 'changed'}>
+        {body('changed')}
+      </Tab>
+      <Tab value="git" label={changes ? `Git · ${changes}` : 'Git'} icon="branch" disabled={off !== null && off.title === 'Git not found'}>
+        {body('git')}
+      </Tab>
       {errors || current === 'errors' ? (
-        <Button size="sm" variant={current === 'errors' ? 'solid' : 'ghost'} icon="error" tooltip="Unity compile errors and exceptions, by file" onPress={() => showView('errors')}>
-          {`Errors · ${errors}`}
-        </Button>
+        <Tab value="errors" label={`Errors · ${errors}`} icon="error">
+          {body('errors')}
+        </Tab>
       ) : null}
-      <Button size="sm" variant={current === 'git' ? 'solid' : 'ghost'} icon="branch" disabled={off !== null && off.title === 'Git not found'} tooltip="Git: commit, pull, push and history" onPress={() => showView('git')}>
-        {gitCount() ? `Git · ${gitCount()}` : 'Git'}
-      </Button>
       {connected || current === 'console' ? (
-        <Button size="sm" variant={current === 'console' ? 'solid' : 'ghost'} icon="terminal" tooltip="Unity's console" onPress={() => showView('console')}>
-          Console
-        </Button>
+        <Tab value="console" label="Console" icon="terminal">
+          {body('console')}
+        </Tab>
       ) : null}
-    </Row>
+    </Tabs>
   )
 }
 
@@ -1035,21 +1043,22 @@ function Body() {
         {ws.branch ? `${ws.name} · ${ws.branch}` : ws.name}
       </Text>
       <UnityBar />
-      <FilterBar />
-      {read(view) === 'errors' ? (
-        <ErrorsView />
-      ) : read(view) === 'console' ? (
-        <ConsoleView />
-      ) : read(view) === 'git' ? (
-        <GitView />
-      ) : (
-        <Stack gap="sm">
-          <SearchBox />
-          <ReplaceBox />
-          <ReturnBar />
-          <TreeView />
-        </Stack>
-      )}
+      <ViewTabs>
+        {read(view) === 'errors' ? (
+          <ErrorsView />
+        ) : read(view) === 'console' ? (
+          <ConsoleView />
+        ) : read(view) === 'git' ? (
+          <GitView />
+        ) : (
+          <Stack gap="sm">
+            <SearchBox />
+            <ReplaceBox />
+            <ReturnBar />
+            <TreeView />
+          </Stack>
+        )}
+      </ViewTabs>
     </Stack>
   )
 }

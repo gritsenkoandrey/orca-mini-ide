@@ -5,6 +5,7 @@ import type { GitAnswer, TreeAnswer, WorkspaceAnswer } from './protocol'
 
 const TOOLS = { git: 'C:\\Git\\git.exe', rg: null, orca: 'C:\\orca\\orca.exe' }
 const TREE = { type: 'Tree' }
+const TABS = { type: 'Tabs' }
 const FILES = ['Assets/Scripts/Character/Player.cs', 'Assets/Scripts/UI/Player.cs', 'Assets/Scripts/UI/Menu.cs']
 
 function ok(id: string, name: string): WorkspaceAnswer {
@@ -172,14 +173,14 @@ test('"Changed" shows only changed scripts, opens their folders, and marks each 
     host: host({ 'git.status': ({ workspaceId }) => gitOf(workspaceId, CHANGES, 7), 'file.open': () => ({ opened: true }) })
   })
   await view.emit('workspace.changed', context('a'))
-  assert.ok(view.find({ text: 'Changed · 3' }))
+  assert.ok(view.find({ type: 'Tab', label: 'Changed · 3' }))
   // "All" shows the letters too, on files that exist.
   await view.expand(TREE, 'd:Assets')
   await view.expand(TREE, 'd:Assets/Scripts')
   await view.expand(TREE, 'd:Assets/Scripts/UI')
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Player.cs')?.description, 'M · modified')
 
-  await view.press({ text: 'Changed · 3' })
+  await view.select(TABS, 'changed')
   assert.equal(view.persisted.workspace['filter.changed'], true)
   assert.ok(view.find({ text: '3 changed scripts' }))
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
@@ -193,7 +194,7 @@ test('"Changed" shows only changed scripts, opens their folders, and marks each 
   await view.activateItem(TREE, 'f:Assets/Scripts/Gone.cs').catch(() => undefined)
   assert.ok(!JSON.stringify(view.host.calls.slice(before)).includes('file.open'))
 
-  await view.press({ text: 'All' })
+  await view.select(TABS, 'all')
   assert.ok(view.find({ text: '3 scripts' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
@@ -349,9 +350,9 @@ test('text search: modes, debounce, results grouped by file, options and "Change
   assert.equal(requests.at(-1)?.caseSensitive, true)
   await view.press({ text: 'W' })
   assert.equal(requests.at(-1)?.wholeWord, true)
-  await view.press({ text: 'Changed · 0' })
+  await view.select(TABS, 'changed')
   assert.equal(requests.at(-1)?.changedOnly, true)
-  await view.press({ text: 'All' })
+  await view.select(TABS, 'all')
   assert.equal(requests.at(-1)?.changedOnly, false)
 
   // Back to names: the tree returns, without the text query's results.
@@ -423,7 +424,7 @@ test('reveal: shows the last opened file in the full tree, then returns to the r
   await view.selectItem(TREE, 'f:Assets/Scripts/UI/Menu.cs')
   assert.equal(view.persisted.workspace['open.last'], 'Assets/Scripts/UI/Menu.cs')
   await view.type(SEARCH, 'player', { replace: true })
-  await view.press({ text: 'Changed · 3' })
+  await view.select(TABS, 'changed')
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
 
   await view.press({ label: LAST })
@@ -574,7 +575,8 @@ test('the Git view: stage, commit, discard with a confirmation, and history', as
   })
   try {
   await view.emit('workspace.changed', context('a'))
-  await view.press({ text: 'Git · 3' })
+  assert.ok(view.find({ type: 'Tab', label: 'Git · 3' }))
+  await view.select(TABS, 'git')
   assert.ok(view.find({ text: 'main' }))
   assert.ok(view.find({ text: '↑1 ↓0' }))
   assert.ok(view.find({ text: 'Commit · 1' }))

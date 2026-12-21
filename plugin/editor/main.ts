@@ -6,6 +6,7 @@ import { lineRange, sameSnippet, snippetsMessage, type Snippet } from '../src/li
 import type { ChatTargetInfo, ReaderLocation } from '../src/protocol'
 import type { JsonValue } from 'orca'
 import { installNavigation, NAVIGATION_CSS } from './navigate'
+import type { DecorOption } from './decorview'
 import { installUnityBar, UNITY_BAR_CSS } from './unitybar'
 import { installRename, RENAME_CSS } from './rename'
 import { installComplete, COMPLETE_CSS } from './complete'
@@ -103,7 +104,9 @@ const state = {
   version: 0,
   readOnly: false,
   /** Hints above types and members (the readerCodeVision setting). */
-  vision: true
+  vision: true,
+  /** Bracket colors and color swatches (settings). */
+  decor: { rainbow: true, swatches: true } as Record<DecorOption, boolean>
 }
 
 let highlighter: HighlighterCore | null = null
@@ -350,6 +353,9 @@ function applyLook(): void {
   root.setProperty('--reader-find', c['editor.findMatchHighlightBackground'] ?? (dark ? '#ea5c0055' : '#ea5c0033'))
   root.setProperty('--reader-find-cur', c['editor.findMatchBackground'] ?? (dark ? '#ff9632aa' : '#ff963288'))
   root.setProperty('--reader-guide', c['editorIndentGuide.background1'] ?? c['editorIndentGuide.background'] ?? (dark ? '#ffffff1f' : '#00000019'))
+  root.setProperty('--rb0', c['editorBracketHighlight.foreground1'] ?? (dark ? '#ffd700' : '#0431fa'))
+  root.setProperty('--rb1', c['editorBracketHighlight.foreground2'] ?? (dark ? '#da70d6' : '#319331'))
+  root.setProperty('--rb2', c['editorBracketHighlight.foreground3'] ?? (dark ? '#179fff' : '#7b3814'))
   root.setProperty('--reader-bracket', c['editorBracketMatch.background'] ?? (dark ? '#ffffff30' : '#0000001f'))
   root.setProperty('--reader-hover', dark ? '#ffffff14' : '#0000000d')
   root.setProperty('--reader-usage', c['editor.wordHighlightBackground'] ?? (dark ? '#ffffff22' : '#0000001a'))
@@ -381,10 +387,33 @@ function lineElement(n: number, text: string): HTMLDivElement {
 }
 
 /** Draws the text; colors come in a second pass so a large file shows at once. */
+/**
+ * The first line shown at the top and how far it is scrolled past. Pixels alone are not enough
+ * to come back to after a redraw: hint lines and folds are drawn after the code, so the same
+ * scrollTop would land lower each time (the view crept while typing).
+ */
+function scrollAnchor(): { line: number; offset: number } | null {
+  const top = scrollBox.scrollTop
+  if (top <= 0) return null
+  for (let i = 0; i < lineEls.length; i++) {
+    const div = lineEls[i]
+    if (div.offsetParent === null) continue
+    if (div.offsetTop + div.offsetHeight > top) return { line: i + 1, offset: top - div.offsetTop }
+  }
+  return null
+}
+
+function restoreAnchor(anchor: { line: number; offset: number } | null, left: number, top: number): void {
+  const div = anchor ? lineDiv(Math.min(anchor.line, lineEls.length)) : null
+  if (anchor && div && div.offsetParent !== null) scrollBox.scrollTo(left, div.offsetTop + anchor.offset)
+  else scrollBox.scrollTo(left, top)
+}
+
 async function render(keepScroll: boolean): Promise<void> {
   const token = ++state.renderToken
   const top = scrollBox.scrollTop
   const left = scrollBox.scrollLeft
+  const anchor = keepScroll ? scrollAnchor() : null
   codeBox.style.setProperty('--gutter', `${String(state.lines.length).length}ch`)
   document.documentElement.style.setProperty('--gutter', `${String(state.lines.length).length}ch`)
   const lang = state.language.id
@@ -395,6 +424,7 @@ async function render(keepScroll: boolean): Promise<void> {
     codeBox.replaceChildren(plain)
     if (keepScroll) scrollBox.scrollTo(left, top)
     afterDraw()
+    if (keepScroll) restoreAnchor(anchor, left, top)
     // Plain text stays plain; a grammar still loading draws again once loaded.
     if (lang === 'text' || (highlighter && !grammarReady(lang))) return
     await highlighterReady
@@ -431,6 +461,7 @@ async function render(keepScroll: boolean): Promise<void> {
   codeBox.replaceChildren(fragment)
   if (keepScroll) scrollBox.scrollTo(left, top)
   afterDraw()
+  if (keepScroll) restoreAnchor(anchor, left, top)
 }
 
 /** Line elements by line number - 1. Hint lines (`.cv`) sit between them in the DOM. */
@@ -854,6 +885,7 @@ const nav = installNavigation({
   codeBox,
   lineDiv,
   visionEnabled: () => state.vision,
+  decorEnabled: (option) => state.decor[option],
   reveal,
   setCurrent,
   pointOf,
@@ -1039,9 +1071,10 @@ orca.on('editor.typography.changed', (t) => {
   applyLook()
 })
 orca.settings.onDidChange(async (change) => {
-  if (change.key === 'readerCodeVision') {
+  if (change.key === 'readerCodeVision' || change.key === 'readerBracketColors' || change.key === 'readerColorSwatches') {
     await readSettings()
     nav.onDocument()
+    if (change.key !== 'readerCodeVision') void render(true)
     return
   }
   if (change.key !== 'readerTheme' && change.key !== 'readerFontSize') return
@@ -1068,6 +1101,10 @@ async function readSettings(): Promise<void> {
   state.themeChoice = settings.readerTheme ?? 'auto'
   state.fontSize = typeof settings.readerFontSize === 'number' ? settings.readerFontSize : 0
   state.vision = settings.readerCodeVision !== false
+  state.decor = {
+    rainbow: settings.readerBracketColors !== false,
+    swatches: settings.readerColorSwatches !== false
+  }
 }
 
 // ---------------------------------------------------------------- editing
@@ -1207,6 +1244,7 @@ function patchLine(n: number): boolean {
   if (!div) return false
   for (const child of Array.from(div.childNodes)) if (isToken(child)) child.remove()
   const text = state.lines[n - 1]
+  for (const sw of Array.from(div.querySelectorAll('.sw'))) sw.remove()
   const fragment = colorize(text)
   if (!(fragment.textContent ?? '')) fragment.replaceChildren(text)
   div.prepend(fragment)
@@ -1287,7 +1325,9 @@ function drawCaret(scroll: boolean): void {
   nav.setCaret(sel.head)
   if (!scroll) return
   const stickyHeight = (document.querySelector('.sticky') as HTMLElement | null)?.offsetHeight ?? 0
-  if (at.top < scrollBox.scrollTop + stickyHeight) scrollBox.scrollTop = at.top - stickyHeight - at.height
+  // Under the sticky headers: leave room for the most they can grow to (4 lines), or the next
+  // key would find the caret covered again and scroll once more.
+  if (at.top < scrollBox.scrollTop + stickyHeight) scrollBox.scrollTop = at.top - Math.max(stickyHeight, at.height * 4) - at.height
   else if (at.top + at.height > scrollBox.scrollTop + scrollBox.clientHeight) scrollBox.scrollTop = at.top + at.height * 2 - scrollBox.clientHeight
   const gutter = parseFloat(getComputedStyle(lineDiv(sel.head.line)!).paddingLeft)
   if (at.left < scrollBox.scrollLeft + gutter) scrollBox.scrollLeft = Math.max(0, at.left - gutter - 40)

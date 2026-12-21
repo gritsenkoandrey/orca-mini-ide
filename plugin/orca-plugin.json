@@ -132,6 +132,20 @@
         "description": "As in Rider: how often a name appears in the project's scripts, who changed it last (git blame), Unity messages.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "readerBracketColors",
+        "title": "Colored bracket pairs",
+        "description": "Each nesting level of ( [ { gets its own color, as in VS Code.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "readerColorSwatches",
+        "title": "Color swatches",
+        "description": "A small square before color values: new Color(...), Color32, Color.red, \"#FF8800\", rgb() and Unity YAML colors. Click it to copy the hex.",
+        "type": "boolean",
+        "default": true
       }
     ],
     "customEditors": [

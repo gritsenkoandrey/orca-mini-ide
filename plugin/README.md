@@ -33,6 +33,13 @@ Your code goes nowhere: everything is read and searched locally, in a separate N
 - **Unity errors.** The plugin reads Unity's `Editor.log` (the last compilation and exceptions with a stack frame in the project). Errors and warnings appear at the end of their lines and on the scrollbar, the header button and the status bar count them and open a list of all problems in the project. Click a line message for the full text, **Copy** or **Ask agent to fix**, which puts the code around it in the chat card with the error.
 - **Where a script is used.** Above a MonoBehaviour or ScriptableObject class a hint shows the prefabs, scenes and assets that reference it ("2 prefabs · 1 scene"), found by the GUID in its `.meta`. Click it for the list.
 
+### Code decorations
+
+- **Colored bracket pairs.** Each nesting level of `( [ {` has its own color (three colors, as in VS Code); brackets in strings and comments are left alone.
+- **Color swatches.** A small square before color values: `new Color(1f, 0.5f, 0)`, `new Color32(…)`, `Color.red`, `"#FF8800"` in strings, CSS / USS `#fff` and `rgb()`, Unity YAML `{r: 1, g: 0.5, b: 0, a: 1}`. Click the square to copy its hex.
+
+Each has a setting: **Colored bracket pairs**, **Color swatches**.
+
 ### Unity in the Scripts panel
 
 - **Editor controls.** When Unity has the project open (Unity 6 with the Pipeline package; the Unity CLI must be installed), a row under the project name in the **Scripts** panel shows whether Unity is ready, compiling or playing, with **Play / Stop**, **Pause** and **Recompile**. The Reader's header has the same buttons. The Unity project may sit in a folder inside the opened one.
@@ -42,7 +49,7 @@ Your code goes nowhere: everything is read and searched locally, in a separate N
 
 ### Git in the Scripts panel
 
-The **Git** button next to **All** / **Changed** (with the number of changed files) opens the Git view. It works in the project's repository or in one inside the opened folder (a picker appears when there are several).
+The **Git** tab next to **All** / **Changed** (with the number of changed files) opens the Git view. It works in the project's repository or in one inside the opened folder (a picker appears when there are several).
 
 - **Branch and sync.** The branch with commits ahead / behind its remote branch, and **Fetch**, **Pull** (fast-forward only, so it never creates a merge commit; when both sides moved on it says so) and **Push** (sets the upstream the first time).
 - **Changes.** Files split into **Staged** and **Changes**. Click a file to see its diff under the list, then **Stage** / **Unstage**, **Discard** or **Open**. **Stage all**, **Unstage all**, **Discard all**. Discarding asks first: unstaged edits go back, new files are deleted.

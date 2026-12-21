@@ -12,6 +12,7 @@ import { diffLines, hunkAt, marksOf, type Hunk } from '../src/lib/diff'
 import { usesSummary, type Problem, type UnityUse } from '../src/lib/unity'
 import { accessOf, fileIcon, iconEl, svg, symbolIcon, type Access, type IconName } from './icons'
 import type { Point } from './selection'
+import { installDecor, type DecorOption } from './decorview'
 
 export type ReaderContext = {
   lines(): readonly string[]
@@ -23,6 +24,8 @@ export type ReaderContext = {
   lineDiv(n: number): HTMLElement | null
   /** Whether hints above types and members are on. */
   visionEnabled(): boolean
+  /** Bracket colors and color swatches: each has a setting. */
+  decorEnabled(option: DecorOption): boolean
   /** Makes a line current and scrolls it into the upper third, with a flash. */
   reveal(line: number): void
   setCurrent(line: number): void
@@ -319,6 +322,18 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     highlight(name, hits)
     scheduleRuler()
   }
+
+  const decor = installDecor({
+    lines: () => ctx.lines(),
+    code: () => code,
+    languageId: () => ctx.language().id,
+    cLike: () => ctx.language().cLike,
+    lineDiv: (n) => ctx.lineDiv(n),
+    codeBox: ctx.codeBox,
+    highlight,
+    enabled: (option) => ctx.decorEnabled(option),
+    toast: (text) => ctx.toast(text)
+  })
 
   function ensureVisible(line: number): void {
     unfoldAt(line)
@@ -1146,17 +1161,16 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     return span
   }
 
+  /** The first line on screen. Folded lines are skipped: hidden, they report offsetTop 0. */
   function firstVisibleLine(): number {
     const lines = ctx.lines().length
     const top = ctx.scrollBox.scrollTop
-    let lo = 1
-    let hi = lines
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if ((ctx.lineDiv(mid)?.offsetTop ?? 0) < top) lo = mid + 1
-      else hi = mid
+    for (let n = 1; n <= lines; n++) {
+      const div = ctx.lineDiv(n)
+      if (!div || div.offsetParent === null) continue
+      if (div.offsetTop + div.offsetHeight > top) return n
     }
-    return Math.max(1, lo)
+    return 1
   }
 
   function refreshVision(delay: number): void {
@@ -2082,6 +2096,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
   return {
     afterRender() {
       applyGuides()
+      decor.afterRender()
       drawVision()
       applyFolds()
       applyHier()
@@ -2098,6 +2113,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       const lang = ctx.language()
       code = lang.cLike ? codeOnly(lines) : lines.slice()
       symbols = lang.id === 'csharp' ? outline(lines) : []
+      decor.onDocument()
       folds = lang.id === 'csharp' ? foldRanges(lines, symbols) : lang.braces ? braceFolds(code) : indentFolds(lines)
       if (lang.id !== 'csharp') {
         hierMarks = []
