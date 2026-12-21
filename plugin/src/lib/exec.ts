@@ -68,6 +68,8 @@ export type RunOptions = {
   signal?: AbortSignal
   timeoutMs?: number
   maxBuffer?: number
+  /** Extra environment variables for the program. */
+  env?: Record<string, string>
 }
 
 /** Runs an absolute program with separate arguments and no shell. Never rejects. */
@@ -79,7 +81,7 @@ export function runFile(file: string, args: readonly string[], options: RunOptio
       args,
       {
         cwd: options.cwd,
-        env: childEnv(),
+        env: options.env ? { ...childEnv(), ...options.env } : childEnv(),
         signal: options.signal,
         timeout: options.timeoutMs ?? 15_000,
         maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,

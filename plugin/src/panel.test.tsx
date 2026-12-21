@@ -537,3 +537,84 @@ test('files changed on disk: Git is read again, the tree only when files came or
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
+
+test('the Git view: stage, commit, discard with a confirmation, and history', async () => {
+  const calls: { name: string; input: any }[] = []
+  const log = (name: string, answer: unknown) => (input: any) => {
+    calls.push({ name, input })
+    return answer
+  }
+  const status = {
+    branch: 'main',
+    upstream: 'origin/main',
+    ahead: 1,
+    behind: 0,
+    initial: false,
+    gone: false,
+    staged: [{ path: 'Assets/A.cs', kind: 'M' }],
+    unstaged: [
+      { path: 'Assets/B.cs', kind: 'M' },
+      { path: 'Assets/New.cs', kind: 'U' }
+    ]
+  }
+  const view = await mount(panel, {
+    host: host({
+      'git.view': log('git.view', { repos: [{ key: '', label: 'Alpha' }], repo: '', status, prefix: '', error: null }),
+      'git.diff': log('git.diff', { text: '--- a/Assets/B.cs\n+++ b/Assets/B.cs\n@@ -1 +1 @@\n-old\n+new', truncated: false, error: null }),
+      'git.stage': log('git.stage', { ok: true }),
+      'git.commit': log('git.commit', { ok: true, short: 'abc1234' }),
+      'git.discard': log('git.discard', { ok: true }),
+      'git.sync': log('git.sync', { ok: true }),
+      'git.log': log('git.log', {
+        commits: [{ sha: 'a'.repeat(40), short: 'aaaaaaa', author: 'Dev', at: Date.now() - 7_200_000, refs: ['main'], subject: 'Add A' }],
+        error: null
+      }),
+      'git.commitFiles': log('git.commitFiles', { files: [{ path: 'Assets/A.cs', kind: 'A' }], error: null })
+    })
+  })
+  try {
+  await view.emit('workspace.changed', context('a'))
+  await view.press({ text: 'Git · 3' })
+  assert.ok(view.find({ text: 'main' }))
+  assert.ok(view.find({ text: '↑1 ↓0' }))
+  assert.ok(view.find({ text: 'Commit · 1' }))
+
+  await view.selectItem(TREE, 'w:Assets/B.cs')
+  await view.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'git.diff')?.input, { workspaceId: 'a', repo: '', file: { path: 'Assets/B.cs', kind: 'M' }, staged: false })
+  assert.ok(view.find({ type: 'CodeView' }))
+  await view.press({ text: 'Stage' })
+  await view.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'git.stage')?.input, { workspaceId: 'a', repo: '', paths: ['Assets/B.cs'], staged: true })
+
+  await view.type({ label: 'Commit message' }, 'Fix the menu')
+  await view.press({ text: 'Commit · 1' })
+  await view.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'git.commit')?.input, { workspaceId: 'a', repo: '', message: 'Fix the menu', all: false })
+  assert.equal(view.find({ type: 'Callout' })?.text, 'Done Committed abc1234')
+
+  await view.press({ text: 'Discard all' })
+  await view.settled()
+  assert.equal(calls.some((c) => c.name === 'git.discard'), false)
+  assert.ok(view.find({ label: 'Discard changes in 2 files?' }))
+  await view.press({ text: 'Discard' })
+  await view.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'git.discard')?.input.files, status.unstaged)
+
+  await view.press({ label: 'Push' })
+  await view.settled()
+  assert.deepEqual(calls.find((c) => c.name === 'git.sync')?.input, { workspaceId: 'a', repo: '', action: 'push' })
+
+  await view.press({ text: 'History' })
+  await view.settled()
+  assert.ok(calls.some((c) => c.name === 'git.log'))
+  await view.expand(TREE, `c:${'a'.repeat(40)}`)
+  await view.settled()
+  assert.ok(calls.some((c) => c.name === 'git.commitFiles'))
+  await view.selectItem(TREE, `f:${'a'.repeat(40)}:Assets/A.cs`)
+  await view.settled()
+  assert.equal(calls.filter((c) => c.name === 'git.diff').at(-1)?.input.sha, 'a'.repeat(40))
+  } finally {
+    await view.unmount()
+  }
+})

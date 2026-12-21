@@ -26,6 +26,7 @@ import { filterByName } from './lib/filter'
 import { decodeChanges, KIND_TITLES, type Change, type ChangeKind } from './lib/changes'
 import { ancestorKeys, buildIndex, fileKey, filePathOf, toItems, type Decorate, type FileChildren } from './lib/tree'
 import type { GitAnswer, TextSearchAnswer, ToolsInfo, WorkspaceAnswer } from './protocol'
+import { GitView, gitChanged, gitCount, gitShown, refreshGit, setupGit } from './panel-git'
 import { ConsoleView, ErrorsView, UnityBar, errorCount, pollUnity, setupUnity, unityEditor, view } from './panel-unity'
 
 type Loaded = { state: 'loading' } | { state: 'ready'; answer: WorkspaceAnswer } | { state: 'error'; message: string }
@@ -316,6 +317,7 @@ function loadProject(workspaceId: string): void {
   void checkActiveSupport(workspaceId)
   void loadTree(workspaceId)
   void loadGit(workspaceId)
+  void refreshGit()
   if (read(textActive)) void runTextSearch()
 }
 
@@ -392,6 +394,7 @@ function toggleOption(option: typeof caseSensitive): void {
 
 function setChangedOnly(value: boolean): void {
   set(view, 'scripts')
+  gitShown(false)
   if (read(changedOnly) === value) return
   set(revealSnapshot, null)
   set(changedOnly, value)
@@ -598,6 +601,7 @@ export function setup(ctx: PanelContext): void {
     plugin.on('project.changed', ({ workspaceId, structure }) => {
       if (workspaceId !== currentWorkspaceId()) return
       void loadGit(workspaceId)
+      gitChanged()
       if (structure) void loadTree(workspaceId)
     })
   )
@@ -620,6 +624,15 @@ export function setup(ctx: PanelContext): void {
     },
     { once: true }
   )
+  setupGit({
+    workspace: currentWorkspaceId,
+    open: (path) => void openFile(path),
+    changed: () => {
+      const id = currentWorkspaceId()
+      if (id) void loadGit(id)
+    },
+    signal: ctx.signal
+  })
   setupUnity({ workspace: currentWorkspaceId, open: (path, line) => void openMatch({ path, line, column: 1 }), signal: ctx.signal })
   // Don't rely on the first event alone: if it never comes, the panel still loads.
   if (focusedId === undefined) void resolveFocused()
@@ -658,9 +671,10 @@ function ReturnBar() {
   )
 }
 
-function showView(next: 'errors' | 'console'): void {
+function showView(next: 'errors' | 'console' | 'git'): void {
   set(view, read(view) === next ? 'scripts' : next)
-  void pollUnity(true)
+  gitShown(read(view) === 'git')
+  if (next !== 'git') void pollUnity(true)
 }
 
 function FilterBar() {
@@ -673,7 +687,7 @@ function FilterBar() {
   const count = g.state === 'ready' && g.answer.status === 'ok' ? g.answer.count : null
   const off = gitUnavailable(g)
   return (
-    <Row gap="xs">
+    <Row gap="xs" wrap>
       <Button size="sm" variant={all ? 'solid' : 'ghost'} icon="layers" onPress={() => setChangedOnly(false)}>
         All
       </Button>
@@ -692,6 +706,9 @@ function FilterBar() {
           {`Errors · ${errors}`}
         </Button>
       ) : null}
+      <Button size="sm" variant={current === 'git' ? 'solid' : 'ghost'} icon="branch" disabled={off !== null && off.title === 'Git not found'} tooltip="Git: commit, pull, push and history" onPress={() => showView('git')}>
+        {gitCount() ? `Git · ${gitCount()}` : 'Git'}
+      </Button>
       {connected || current === 'console' ? (
         <Button size="sm" variant={current === 'console' ? 'solid' : 'ghost'} icon="terminal" tooltip="Unity's console" onPress={() => showView('console')}>
           Console
@@ -1023,6 +1040,8 @@ function Body() {
         <ErrorsView />
       ) : read(view) === 'console' ? (
         <ConsoleView />
+      ) : read(view) === 'git' ? (
+        <GitView />
       ) : (
         <Stack gap="sm">
           <SearchBox />

@@ -40,6 +40,17 @@ Your code goes nowhere: everything is read and searched locally, in a separate N
 - **Console.** The **Console** filter shows Unity's console (errors, errors and warnings, or everything), repeats folded, newest first; click an entry with a script location to open it there. **Clear** empties Unity's console.
 - **Status bar.** Orca's status bar shows **Unity · Ready / Playing / Paused / Compiling… / Errors** while Unity has an Orca project open; a click plays or stops. The command palette has **Unity: Play / Stop**, **Unity: Pause / Resume** and **Unity: Recompile scripts**.
 
+### Git in the Scripts panel
+
+The **Git** button next to **All** / **Changed** (with the number of changed files) opens the Git view. It works in the project's repository or in one inside the opened folder (a picker appears when there are several).
+
+- **Branch and sync.** The branch with commits ahead / behind its remote branch, and **Fetch**, **Pull** (fast-forward only, so it never creates a merge commit; when both sides moved on it says so) and **Push** (sets the upstream the first time).
+- **Changes.** Files split into **Staged** and **Changes**. Click a file to see its diff under the list, then **Stage** / **Unstage**, **Discard** or **Open**. **Stage all**, **Unstage all**, **Discard all**. Discarding asks first: unstaged edits go back, new files are deleted.
+- **Commit.** A message box (**Ctrl+Enter** commits) and **Commit · N** for the staged files, or **Commit all · N** when nothing is staged.
+- **History.** The latest commits (50 at a time, **Older commits** for more) with author, time and branches. Expand a commit for its files; click a file for its diff in that commit.
+
+Nothing in the Git view runs by itself: only buttons write to the repository. Merges, rebases, conflicts, branches and stash stay in a terminal or Orca.
+
 ### Editing helpers
 
 - **Replace.** **Ctrl+H** in the Reader: replace one by one (Enter) or all in the file. In the Scripts panel, a text search gets a **Replace with** field and **Replace all**, which rewrites the matching scripts on disk after a confirmation.
@@ -112,6 +123,7 @@ npm run vendor              # rebuilds editor/vendor/shiki.js (tools/shiki-entry
 |---|---|
 | `src/panel.tsx` | The panel: state (atoms), tree, filter, search, reveal in tree. |
 | `src/panel-unity.tsx` | The panel's Unity row, Errors and Console views. |
+| `src/panel-git.tsx`, `src/lib/gitops.ts` | The Git view: status, staging, commit, pull / push, history. |
 | `src/worker.ts` | The worker: handlers for panel and Reader requests, project watching. |
 | `src/protocol.ts` | Request and event types between panel, Reader and worker. |
 | `editor/main.ts` | The Reader page: rendering, header, status bar, chat bar. |

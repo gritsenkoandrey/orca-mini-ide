@@ -7,6 +7,7 @@ import { parseConfig } from './lib/config'
 import { forgetLocated, locate, run as runProgram, runFile, type RunOptions } from './lib/exec'
 import { actionArgs, cliFailure, editorState, instanceFor, parseConsole, parseInstances, type UnityAction, type UnityInstance } from './lib/unitycli'
 import { gitStatus, lineMarks, nestedRepos, repoOf, scriptChanges } from './lib/git'
+import * as gitops from './lib/gitops'
 import { declarationsOf, docAbove, outline, signatureAt } from './lib/csharp'
 import { previewOf } from './lib/search'
 import { authorship, countMentions, parseBlame } from './lib/vision'
@@ -1115,6 +1116,92 @@ export default function activate(orca: OrcaWorkerApi): void {
     const result = await runUnity(target.file, ['command', 'console', 'clear', '--port', String(target.instance.port), '--result-only'])
     editorCache.delete(workspaceId)
     return result.code === 0 ? { ok: true } : { ok: false, reason: cliFailure(result.stdout, result.stderr) }
+  })
+
+  // ---------------------------------------------------------------- the Git view
+
+  /**
+   * The repositories of a project: the one holding its folder, else those inside it. `key` is what
+   * the panel sends back; `cwd` is the repository's top folder (git paths are relative to it).
+   */
+  async function gitRepos(workspaceId: string, signal?: AbortSignal): Promise<{ root: string; repos: { key: string; label: string; cwd: string }[] }> {
+    const workspace = await workspaceFor(workspaceId)
+    const top = await runGit('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], { cwd: workspace.root, signal, timeoutMs: 10_000 })
+    if (top.code === 0 && top.stdout.trim()) return { root: workspace.root, repos: [{ key: '', label: nodePath.basename(top.stdout.trim()), cwd: nodePath.resolve(top.stdout.trim()) }] }
+    const nested = await nestedRepos(workspace.root)
+    return { root: workspace.root, repos: nested.map((r) => ({ key: r, label: r, cwd: nodePath.join(workspace.root, r) })) }
+  }
+
+  async function repoCwd(workspaceId: string, repo: string, signal?: AbortSignal): Promise<{ root: string; cwd: string }> {
+    const { root, repos } = await gitRepos(workspaceId, signal)
+    const found = repos.find((r) => r.key === repo) ?? repos[0]
+    if (!found) throw hostError('not_found', 'No Git repository in this project')
+    return { root, cwd: found.cwd }
+  }
+
+  /** After a write, the Changed filter and readers should see it at once. */
+  function gitTouched(workspaceId: string): void {
+    orca.panels.post('project.changed', { workspaceId, paths: [], structure: true, git: true })
+  }
+
+  orca.panels.handle('git.view', async ({ workspaceId, repo }, { signal }) => {
+    const { root, repos } = await gitRepos(workspaceId, signal)
+    const found = repos.find((r) => r.key === repo) ?? repos[0]
+    const list = repos.map((r) => ({ key: r.key, label: r.label }))
+    if (!found) return { repos: list, repo: null, status: null, prefix: '', error: null }
+    const status = await gitops.repoStatus(found.cwd, signal)
+    // Where the repository sits from the project folder, to open its files ('' when they match).
+    const rel = nodePath.relative(root, found.cwd).replace(/\\/g, '/')
+    const prefix = rel.startsWith('..') ? null : rel ? `${rel}/` : ''
+    return 'error' in status
+      ? { repos: list, repo: found.key, status: null, prefix, error: status.error }
+      : { repos: list, repo: found.key, status, prefix, error: null }
+  })
+
+  orca.panels.handle('git.stage', async ({ workspaceId, repo, paths, staged }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = staged ? await gitops.stage(cwd, paths, signal) : await gitops.unstage(cwd, paths, signal)
+    gitTouched(workspaceId)
+    return r
+  })
+
+  orca.panels.handle('git.discard', async ({ workspaceId, repo, files }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = await gitops.discard(cwd, files, signal)
+    gitTouched(workspaceId)
+    return r
+  })
+
+  orca.panels.handle('git.commit', async ({ workspaceId, repo, message, all }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = await gitops.commit(cwd, message, all, signal)
+    gitTouched(workspaceId)
+    return r
+  })
+
+  orca.panels.handle('git.sync', async ({ workspaceId, repo, action }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = await gitops.sync(cwd, action, signal)
+    if (action === 'pull') gitTouched(workspaceId)
+    return r
+  })
+
+  orca.panels.handle('git.log', async ({ workspaceId, repo, skip, limit }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = await gitops.log(cwd, skip, limit, signal)
+    return Array.isArray(r) ? { commits: r, error: null } : { commits: [], error: r.error }
+  })
+
+  orca.panels.handle('git.commitFiles', async ({ workspaceId, repo, sha }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = await gitops.commitFiles(cwd, sha, signal)
+    return Array.isArray(r) ? { files: r, error: null } : { files: [], error: r.error }
+  })
+
+  orca.panels.handle('git.diff', async ({ workspaceId, repo, sha, file, staged }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = sha ? await gitops.commitDiff(cwd, sha, file.path, signal) : await gitops.workDiff(cwd, file, staged === true, signal)
+    return 'error' in r ? { text: '', truncated: false, error: r.error } : { ...r, error: null }
   })
 
   // ---------------------------------------------------------------- changes against HEAD

@@ -2,6 +2,7 @@
 export {}
 import type { HierMark, HierTarget } from './lib/hierarchy'
 import type { Problem, UnityUse } from './lib/unity'
+import type { Commit, GitFile, RepoStatus, SyncAction } from './lib/gitops'
 import type { ConsoleEntry, EditorState, UnityAction } from './lib/unitycli'
 
 /** The project Mini IDE works in. */
@@ -266,6 +267,26 @@ declare module 'orca' {
     'env.tools': { input: { refresh?: boolean }; output: ToolsInfo }
     /** Uncommitted changes to scripts. Read-only. A newer call cancels an older one. */
     'git.status': { input: { workspaceId: string }; output: GitAnswer }
+    /** The Git view: the project's repositories and one's branch and changes. Read-only. */
+    'git.view': {
+      input: { workspaceId: string; repo: string }
+      output: { repos: { key: string; label: string }[]; repo: string | null; status: RepoStatus | null; prefix: string | null; error: string | null }
+    }
+    /** Stages (`staged: true`) or unstages files. Paths from the repository. Writes the index. */
+    'git.stage': { input: { workspaceId: string; repo: string; paths: string[]; staged: boolean }; output: GitDone }
+    /** Throws away unstaged changes; deletes untracked files. The panel asks first. */
+    'git.discard': { input: { workspaceId: string; repo: string; files: GitFile[] }; output: GitDone }
+    /** Commits the staged changes, or everything with `all`. */
+    'git.commit': { input: { workspaceId: string; repo: string; message: string; all: boolean }; output: GitDone & { short?: string } }
+    /** Fetch, pull (fast-forward only) or push. */
+    'git.sync': { input: { workspaceId: string; repo: string; action: SyncAction }; output: GitDone }
+    'git.log': { input: { workspaceId: string; repo: string; skip: number; limit: number }; output: { commits: Commit[]; error: string | null } }
+    'git.commitFiles': { input: { workspaceId: string; repo: string; sha: string }; output: { files: GitFile[]; error: string | null } }
+    /** A file's diff in a commit (`sha`), or its staged or unstaged changes. */
+    'git.diff': {
+      input: { workspaceId: string; repo: string; sha?: string; file: GitFile; staged?: boolean }
+      output: { text: string; truncated: boolean; error: string | null }
+    }
     /** Literal text in saved scripts. A newer call cancels an older one. */
     'search.text': { input: TextSearchInput; output: TextSearchAnswer }
     /**
@@ -315,3 +336,5 @@ declare module 'orca' {
     }
   }
 }
+
+export type GitDone = { ok: true } | { ok: false; reason: string }

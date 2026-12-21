@@ -367,3 +367,51 @@ test('rename.apply renames code uses and the script with its .meta', async () =>
     await fs.rm(base, { recursive: true, force: true })
   }
 })
+
+test('the Git view works in a repository nested inside the project folder', async () => {
+  const { locate, runFile } = await import('./lib/exec')
+  const gitFile = await locate('git')
+  if (!gitFile) return
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-gitview-'))
+  try {
+    const repo = path.join(base, 'game')
+    await fs.mkdir(path.join(repo, 'Assets'), { recursive: true })
+    const git = async (...args: string[]) => {
+      const r = await runFile(gitFile, args, { cwd: repo })
+      if (r.code !== 0) throw new Error(r.stderr)
+    }
+    await git('init', '-q', '-b', 'main')
+    await git('config', 'user.name', 'Mini IDE test')
+    await git('config', 'user.email', 'test@example.invalid')
+    await git('config', 'commit.gpgsign', 'false')
+    await fs.writeFile(path.join(repo, 'Assets', 'A.cs'), 'class A {}\n')
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: ID, branch: 'main', displayName: 'game', terminals: [] },
+        'workspace.list': { workspaces: [row({ path: base })], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    let view = await worker.request('git.view', { workspaceId: ID, repo: '' })
+    assert.deepEqual(view.repos, [{ key: 'game', label: 'game' }])
+    assert.equal(view.prefix, 'game/')
+    assert.deepEqual(view.status?.unstaged, [{ path: 'Assets/A.cs', kind: 'U' }])
+    assert.deepEqual(await worker.request('git.stage', { workspaceId: ID, repo: 'game', paths: ['Assets/A.cs'], staged: true }), { ok: true })
+    const done = await worker.request('git.commit', { workspaceId: ID, repo: 'game', message: 'Add A', all: false })
+    assert.equal(done.ok, true)
+    view = await worker.request('git.view', { workspaceId: ID, repo: 'game' })
+    assert.equal(view.status?.staged.length, 0)
+    assert.equal(view.status?.branch, 'main')
+    const history = await worker.request('git.log', { workspaceId: ID, repo: 'game', skip: 0, limit: 50 })
+    assert.deepEqual(history.commits.map((c) => c.subject), ['Add A'])
+    const files = await worker.request('git.commitFiles', { workspaceId: ID, repo: 'game', sha: history.commits[0].sha })
+    assert.deepEqual(files.files, [{ path: 'Assets/A.cs', kind: 'A' }])
+    const diff = await worker.request('git.diff', { workspaceId: ID, repo: 'game', sha: history.commits[0].sha, file: files.files[0] })
+    assert.ok(diff.text.includes('+class A {}'))
+    const pushed = await worker.request('git.sync', { workspaceId: ID, repo: 'game', action: 'push' })
+    assert.deepEqual(pushed, { ok: false, reason: 'This repository has no remote' })
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})

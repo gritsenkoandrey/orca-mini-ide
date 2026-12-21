@@ -10,7 +10,7 @@ type Editor = { cli: boolean; connected: boolean; project: string | null; state:
 type Level = 'log' | 'warn' | 'error'
 
 /** What the panel's body shows: the scripts (tree and search), errors by file, or the console. */
-export const view = atom<'scripts' | 'errors' | 'console'>('scripts')
+export const view = atom<'scripts' | 'errors' | 'console' | 'git'>('scripts')
 export const unityEditor = atom<Editor | null>(null)
 const busy = atom<UnityAction | null>(null)
 const notice = atom<{ tone: 'danger' | 'success'; text: string } | null>(null)
