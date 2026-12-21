@@ -31,7 +31,7 @@ export const FILE_TYPE_GROUPS: FileTypeGroup[] = [
     key: 'filesUnityAssets',
     title: 'Unity assets (scenes, prefabs, materials, animations)',
     default: false,
-    extensions: ['.unity', '.prefab', '.asset', '.mat', '.controller', '.anim', '.overridecontroller', '.mask', '.physicmaterial', '.lighting']
+    extensions: ['.unity', '.prefab', '.asset', '.mat', '.controller', '.anim', '.overridecontroller', '.mask', '.physicmaterial']
   },
   {
     key: 'filesOtherCode',

@@ -1,0 +1,343 @@
+{
+  "manifestVersion": 2,
+  "id": "mini-ide",
+  "publisher": "gritsenkoandrey",
+  "name": "Mini IDE",
+  "version": "1.0.0",
+  "description": "Scripts panel and code reader: project tree, changed files, code search, VS Code colors and sending code to a chat.",
+  "engines": {
+    "orca": ">=1.4.257"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "scripts",
+        "title": "Scripts",
+        "icon": "code",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "filesCSharp",
+        "title": "Show: C# scripts",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "filesShaders",
+        "title": "Show: Shaders",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "filesUi",
+        "title": "Show: UI Toolkit (UXML, USS)",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "filesData",
+        "title": "Show: Data and settings (JSON, asmdef, XML, YAML)",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "filesUnityAssets",
+        "title": "Show: Unity assets (scenes, prefabs, materials, animations)",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "filesOtherCode",
+        "title": "Show: Web and scripting (JS/TS, HTML, CSS, Python, PowerShell, shell)",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "filesMoreLanguages",
+        "title": "Show: More languages (Rust, Go, C/C++, Java, Kotlin, Swift, Lua, GDScript, SQL, TOML…)",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "filesText",
+        "title": "Show: Text and docs (Markdown, txt, ini, csv)",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "scriptExtensions",
+        "title": "Extra extensions",
+        "description": "Comma-separated, added to the file types checked above, for example .lua or .proto. They appear in the tree and in search.",
+        "type": "string",
+        "default": "",
+        "placeholder": ".lua, .proto",
+        "maxLength": 500
+      },
+      {
+        "key": "excludedDirs",
+        "title": "Excluded folders",
+        "description": "Comma-separated folder names, skipped at any depth.",
+        "type": "string",
+        "default": ".git, Library, Temp, Logs, obj, bin, Build, Builds, node_modules",
+        "maxLength": 2000
+      },
+      {
+        "key": "readerTheme",
+        "title": "Reader color theme",
+        "description": "Code colors in the .cs reader. \"Match Orca\" uses Rider Dark in a dark theme and VS Code Light+ in a light one.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "rider-dark",
+          "vs-dark",
+          "dark-plus",
+          "one-dark-pro",
+          "github-dark-default",
+          "monokai",
+          "vs-light",
+          "light-plus",
+          "github-light-default"
+        ],
+        "enumLabels": [
+          "Match Orca",
+          "Rider Dark",
+          "Visual Studio Dark",
+          "VS Code Dark+",
+          "One Dark Pro",
+          "GitHub Dark",
+          "Monokai",
+          "Visual Studio Light",
+          "VS Code Light+",
+          "GitHub Light"
+        ]
+      },
+      {
+        "key": "readerFontSize",
+        "title": "Reader font size",
+        "description": "0 uses the Orca editor's size.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 40
+      },
+      {
+        "key": "readerCodeVision",
+        "title": "Hints above classes and methods",
+        "description": "As in Rider: how often a name appears in the project's scripts, who changed it last (git blame), Unity messages.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "readerBracketColors",
+        "title": "Colored bracket pairs",
+        "description": "Each nesting level of ( [ { gets its own color, as in VS Code.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "readerColorSwatches",
+        "title": "Color swatches",
+        "description": "A small square before color values: new Color(...), Color32, Color.red, \"#FF8800\", rgb() and Unity YAML colors. Click it to copy the hex.",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "reader",
+        "title": "Reader",
+        "extensions": [
+          ".cs",
+          ".shader",
+          ".hlsl",
+          ".hlslinc",
+          ".cginc",
+          ".compute",
+          ".glsl",
+          ".glslinc"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "default",
+        "frame": "isolated"
+      },
+      {
+        "id": "reader-more",
+        "title": "Reader",
+        "extensions": [
+          ".cg",
+          ".fx",
+          ".raytrace",
+          ".vert",
+          ".frag",
+          ".json",
+          ".asmdef",
+          ".asmref",
+          ".inputactions",
+          ".jsonc",
+          ".xml",
+          ".uxml",
+          ".csproj",
+          ".props",
+          ".targets",
+          ".config",
+          ".plist"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      },
+      {
+        "id": "reader-data",
+        "title": "Reader",
+        "extensions": [
+          ".yaml",
+          ".yml",
+          ".asset",
+          ".prefab",
+          ".unity",
+          ".mat",
+          ".meta",
+          ".controller",
+          ".anim",
+          ".overridecontroller",
+          ".mask",
+          ".physicmaterial",
+          ".uss",
+          ".tss",
+          ".css",
+          ".md"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      },
+      {
+        "id": "reader-code",
+        "title": "Reader",
+        "extensions": [
+          ".js",
+          ".mjs",
+          ".cjs",
+          ".jslib",
+          ".jspre",
+          ".ts",
+          ".mts",
+          ".py",
+          ".sh",
+          ".ps1",
+          ".psm1",
+          ".bat",
+          ".cmd",
+          ".ini",
+          ".cfg",
+          ".editorconfig",
+          ".txt",
+          ".log",
+          ".csv",
+          ".rs",
+          ".go",
+          ".c",
+          ".h"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      },
+      {
+        "id": "reader-code2",
+        "title": "Reader",
+        "extensions": [
+          ".cpp",
+          ".cc",
+          ".cxx",
+          ".hpp",
+          ".hh",
+          ".hxx",
+          ".inl",
+          ".java",
+          ".kt",
+          ".kts",
+          ".swift",
+          ".dart",
+          ".zig",
+          ".tsx",
+          ".jsx",
+          ".html",
+          ".htm",
+          ".lua",
+          ".gd",
+          ".sql",
+          ".toml",
+          ".proto"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      },
+      {
+        "id": "reader-code3",
+        "title": "Reader",
+        "extensions": [
+          ".graphql",
+          ".gql",
+          ".cts"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "unity",
+        "text": "Unity",
+        "icon": "blocks",
+        "tooltip": "Unity Editor: play / stop",
+        "command": "unity.playStop"
+      }
+    ],
+    "commands": [
+      {
+        "id": "unity.playStop",
+        "title": "Unity: Play / Stop"
+      },
+      {
+        "id": "unity.pause",
+        "title": "Unity: Pause / Resume"
+      },
+      {
+        "id": "unity.recompile",
+        "title": "Unity: Recompile scripts"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ],
+  "license": "MIT",
+  "repository": "https://github.com/gritsenkoandrey/orca-mini-ide",
+  "icon": "media/icon.png",
+  "cover": { "path": "media/cover.png", "alt": "Mini IDE: the Scripts panel next to the Reader showing Unity C# with color swatches and rainbow brackets" },
+  "screenshots": [
+    { "path": "media/screenshot-reader.png", "caption": "Scripts panel and the Reader", "alt": "Project tree with changed files and a C# script open in the Reader" },
+    { "path": "media/screenshot-search.png", "caption": "Search and replace across scripts", "alt": "Text search for Color with matches grouped by file and a Replace all box" }
+  ]
+}

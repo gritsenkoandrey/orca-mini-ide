@@ -1,11 +1,11 @@
 {
   "name": "orca-mini-ide",
   "private": true,
-  "description": "Mini IDE for Orca: plugin and tooling",
+  "description": "Mini IDE for Orca",
   "scripts": {
-    "typecheck": "tsc -p plugin",
-    "test": "orca plugin test plugin",
-    "validate": "orca plugin validate plugin",
+    "typecheck": "tsc -p .",
+    "test": "orca plugin test .",
+    "validate": "orca plugin validate .",
     "vendor": "node tools/build-vendor.mjs"
   },
   "devDependencies": {

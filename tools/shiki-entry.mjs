@@ -1,4 +1,4 @@
-// Bundled by tools/build-vendor.mjs into plugin/editor/vendor/shiki.js.
+// Bundled by tools/build-vendor.mjs into editor/vendor/shiki.js.
 // Only what the code reader needs: the core, the JS regex engine (no WASM), its languages and a few themes.
 export { createHighlighterCore } from 'shiki/core'
 export { createJavaScriptRegexEngine } from 'shiki/engine/javascript'

@@ -67,7 +67,7 @@ const BY_EXTENSION: Record<string, LanguageId> = {
   '.json': 'json', '.asmdef': 'json', '.asmref': 'json', '.inputactions': 'json', '.jsonc': 'jsonc',
   '.xml': 'xml', '.uxml': 'xml', '.csproj': 'xml', '.props': 'xml', '.targets': 'xml', '.config': 'xml', '.plist': 'xml',
   '.yaml': 'yaml', '.yml': 'yaml', '.asset': 'yaml', '.prefab': 'yaml', '.unity': 'yaml', '.mat': 'yaml', '.meta': 'yaml',
-  '.controller': 'yaml', '.anim': 'yaml', '.overrideController': 'yaml', '.mask': 'yaml', '.physicMaterial': 'yaml', '.lighting': 'yaml',
+  '.controller': 'yaml', '.anim': 'yaml', '.overrideController': 'yaml', '.mask': 'yaml', '.physicMaterial': 'yaml',
   '.uss': 'css', '.tss': 'css', '.css': 'css',
   '.md': 'markdown',
   '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jslib': 'javascript', '.jspre': 'javascript',

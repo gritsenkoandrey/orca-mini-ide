@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('..', import.meta.url))
 await build({
   entryPoints: [root + 'tools/shiki-entry.mjs'],
-  outfile: root + 'plugin/editor/vendor/shiki.js',
+  outfile: root + 'editor/vendor/shiki.js',
   bundle: true,
   format: 'esm',
   platform: 'browser',
