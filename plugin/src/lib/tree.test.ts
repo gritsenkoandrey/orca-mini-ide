@@ -1,0 +1,44 @@
+import { assert, test } from 'orca/testing'
+import { ancestorKeys, buildIndex, countDirs, dirKey, fileKey, filePathOf, toItems } from './tree'
+
+const FILES = ['Assets/Scripts/UI/Menu.cs', 'Assets/Scripts/Player.cs', 'Assets/Scripts/ai.cs', 'Readme.cs', 'Assets/a10.cs', 'Assets/a2.cs']
+
+test('collapsed folders carry no children, only hasChildren', () => {
+  const items = toItems(buildIndex(FILES), new Set())
+  assert.deepEqual(
+    items.map((i) => [i.key, i.hasChildren ?? false, i.children?.length ?? 0]),
+    [
+      ['d:Assets', true, 0],
+      ['f:Readme.cs', false, 0]
+    ]
+  )
+})
+
+test('expanded folders list folders first, then files, by natural name order', () => {
+  const items = toItems(buildIndex(FILES), new Set([dirKey('Assets'), dirKey('Assets/Scripts')]))
+  const assets = items[0]
+  assert.deepEqual(
+    assets.children?.map((i) => i.label),
+    ['Scripts', 'a2.cs', 'a10.cs']
+  )
+  const scripts = assets.children?.[0]
+  assert.deepEqual(
+    scripts?.children?.map((i) => i.label),
+    ['UI', 'ai.cs', 'Player.cs']
+  )
+  assert.equal(scripts?.children?.[0].hasChildren, true)
+})
+
+test('two files with one name in different folders get different keys', () => {
+  const items = toItems(buildIndex(['A/Player.cs', 'B/Player.cs']), new Set([dirKey('A'), dirKey('B')]))
+  const keys = items.flatMap((d) => d.children?.map((c) => c.key) ?? [])
+  assert.deepEqual(keys, [fileKey('A/Player.cs'), fileKey('B/Player.cs')])
+})
+
+test('keys, ancestors and counts', () => {
+  assert.equal(filePathOf(fileKey('Assets/Скрипты/Меню игры.cs')), 'Assets/Скрипты/Меню игры.cs')
+  assert.equal(filePathOf(dirKey('Assets')), null)
+  assert.deepEqual(ancestorKeys('Assets/Scripts/UI/Menu.cs'), ['d:Assets', 'd:Assets/Scripts', 'd:Assets/Scripts/UI'])
+  assert.deepEqual(ancestorKeys('Readme.cs'), [])
+  assert.equal(countDirs(buildIndex(FILES)), 3)
+})

@@ -1,0 +1,141 @@
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { assert, test } from 'orca/testing'
+import { decodeChanges, encodeChanges, type Change } from './changes'
+import { parseConfig } from './config'
+import { locate, runFile } from './exec'
+import { classify, gitStatus, parsePorcelainZ, scriptChanges, toChanges } from './git'
+
+test('parses porcelain -z, renames carry the old path after the new one', () => {
+  const out = ' M a.cs\0R  new name.cs\0old name.cs\0?? Папка/новый.cs\0UU c.cs\0'
+  assert.deepEqual(parsePorcelainZ(out), [
+    { x: ' ', y: 'M', path: 'a.cs' },
+    { x: 'R', y: ' ', path: 'new name.cs', from: 'old name.cs' },
+    { x: '?', y: '?', path: 'Папка/новый.cs' },
+    { x: 'U', y: 'U', path: 'c.cs' }
+  ])
+})
+
+test('one letter per XY pair', () => {
+  const cases: [string, string][] = [
+    [' M', 'M'], ['M ', 'M'], ['MM', 'M'], ['T ', 'M'], ['A ', 'A'], ['AM', 'A'], ['AD', 'D'],
+    ['D ', 'D'], [' D', 'D'], ['R ', 'R'], ['RM', 'R'], ['RD', 'D'], ['C ', 'A'], ['??', 'U'],
+    ['UU', '!'], ['AA', '!'], ['DD', '!'], ['AU', '!'], ['UD', '!'], ['UA', '!'], ['DU', '!']
+  ]
+  for (const [xy, kind] of cases) assert.equal(classify(xy[0], xy[1]), kind, xy)
+})
+
+test('a path is counted once; the project prefix is stripped and others dropped', () => {
+  const entries = parsePorcelainZ('MM Game/a.cs\0D  Game/b.cs\0?? Game/b.cs\0 M Other/x.cs\0R  Game/n.cs\0Other/o.cs\0')
+  const changes = toChanges(entries, 'Game/')
+  assert.deepEqual(changes, [
+    { path: 'a.cs', kind: 'M', deleted: false },
+    { path: 'b.cs', kind: 'U', deleted: false },
+    { path: 'n.cs', kind: 'R', deleted: false, oldPath: null }
+  ])
+})
+
+test('only scripts outside excluded folders; a rename counts if either side is a script', () => {
+  const changes: Change[] = [
+    { path: 'Assets/a.cs', kind: 'M', deleted: false },
+    { path: 'Assets/a.cs.meta', kind: 'M', deleted: false },
+    { path: 'Assets/Main.unity', kind: 'M', deleted: false },
+    { path: 'Library/x.cs', kind: 'U', deleted: false },
+    { path: 'Assets/b.txt', kind: 'R', deleted: false, oldPath: 'Assets/b.cs' }
+  ]
+  assert.deepEqual(
+    scriptChanges(changes, parseConfig({})).map((c) => c.path),
+    ['Assets/a.cs', 'Assets/b.txt']
+  )
+})
+
+test('changes survive the trip to the panel', () => {
+  const changes: Change[] = [
+    { path: 'Assets/Скрипты/Меню игры.cs', kind: 'R', deleted: false, oldPath: 'Assets/Old.cs' },
+    { path: 'Assets/Gone.cs', kind: 'D', deleted: true }
+  ]
+  assert.deepEqual(decodeChanges(encodeChanges(changes)), changes)
+  assert.deepEqual(decodeChanges(''), [])
+})
+
+async function git(cwd: string, ...args: string[]): Promise<void> {
+  const file = await locate('git')
+  if (!file) throw new Error('git missing')
+  const result = await runFile(
+    file,
+    ['-c', 'user.name=Mini IDE test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args],
+    { cwd }
+  )
+  if (result.code !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`)
+}
+
+async function write(root: string, rel: string, text: string): Promise<void> {
+  const full = path.join(root, ...rel.split('/'))
+  await fs.mkdir(path.dirname(full), { recursive: true })
+  await fs.writeFile(full, text)
+}
+
+test('a real repository: every kind of change, in a project inside the repository', async () => {
+  if (!(await locate('git'))) return // git is optional; the parser tests above still run
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-git-'))
+  const project = path.join(base, 'Unity проект')
+  try {
+    await git(base, 'init', '-q', '-b', 'main')
+    await write(base, 'README.md', 'outside the project')
+    for (const rel of ['Assets/Player.cs', 'Assets/UI/Player.cs', 'Assets/Old.cs', 'Assets/Gone.cs', 'Assets/Main.unity']) {
+      await write(project, rel, `// ${rel}\n`)
+    }
+    await git(base, 'add', '-A')
+    await git(base, 'commit', '-q', '-m', 'init')
+
+    await write(project, 'Assets/Player.cs', '// changed on disk\n')
+    await write(project, 'Assets/UI/Player.cs', '// staged\n')
+    await git(project, 'add', 'Assets/UI/Player.cs')
+    await write(project, 'Assets/UI/Player.cs', '// staged, then changed again\n')
+    await git(project, 'mv', 'Assets/Old.cs', 'Assets/Renamed.cs')
+    await fs.rm(path.join(project, 'Assets', 'Gone.cs'))
+    await write(project, 'Assets/Новая папка/Новый скрипт.cs', '// untracked\n')
+    await write(project, 'Assets/Main.unity', 'scene changed')
+    await write(base, 'README.md', 'changed outside the project')
+
+    const result = await gitStatus(project)
+    assert.equal(result.status, 'ok')
+    if (result.status !== 'ok') return
+    const scripts = scriptChanges(result.changes, parseConfig({}))
+    const byPath = Object.fromEntries(scripts.map((c) => [c.path, c]))
+    assert.deepEqual(Object.keys(byPath).sort(), [
+      'Assets/Gone.cs',
+      'Assets/Player.cs',
+      'Assets/Renamed.cs',
+      'Assets/UI/Player.cs',
+      'Assets/Новая папка/Новый скрипт.cs'
+    ])
+    assert.equal(byPath['Assets/UI/Player.cs'].kind, 'M')
+    assert.equal(byPath['Assets/Gone.cs'].deleted, true)
+    assert.equal(byPath['Assets/Renamed.cs'].kind, 'R')
+    assert.equal(byPath['Assets/Renamed.cs'].oldPath, 'Assets/Old.cs')
+    assert.equal(byPath['Assets/Новая папка/Новый скрипт.cs'].kind, 'U')
+    // The scene counts as a change, the README outside the project does not.
+    assert.equal(result.changes.length, 6)
+
+    // After a commit, nothing is left.
+    await git(base, 'add', '-A')
+    await git(base, 'commit', '-q', '-m', 'all')
+    const after = await gitStatus(project)
+    assert.deepEqual(after.status === 'ok' ? after.changes : after, [])
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('a folder outside any repository is not-repo', async () => {
+  if (!(await locate('git'))) return
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-nogit-'))
+  try {
+    const result = await gitStatus(base)
+    assert.equal(result.status, 'not-repo')
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})

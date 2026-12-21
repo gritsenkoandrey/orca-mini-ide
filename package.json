@@ -1,0 +1,14 @@
+{
+  "name": "orca-mini-ide",
+  "private": true,
+  "description": "Mini IDE for Orca: plugin and tooling",
+  "scripts": {
+    "typecheck": "tsc -p plugin",
+    "test": "orca plugin test plugin",
+    "validate": "orca plugin validate plugin"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

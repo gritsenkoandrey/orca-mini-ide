@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 2,
+  "id": "mini-ide",
+  "name": "Mini IDE",
+  "version": "0.1.0",
+  "description": "Scripts panel: project tree, changed files and code search for local projects.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "scripts",
+        "title": "Скрипты",
+        "icon": "code",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "scriptExtensions",
+        "title": "Расширения скриптов",
+        "description": "Через запятую. В дереве и поиске участвуют только эти файлы.",
+        "type": "string",
+        "default": ".cs",
+        "placeholder": ".cs, .shader",
+        "maxLength": 500
+      },
+      {
+        "key": "excludedDirs",
+        "title": "Исключённые каталоги",
+        "description": "Имена каталогов через запятую. Они пропускаются на любой глубине.",
+        "type": "string",
+        "default": ".git, Library, Temp, Logs, obj, bin, Build, Builds, node_modules",
+        "maxLength": 2000
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" }
+  ]
+}
