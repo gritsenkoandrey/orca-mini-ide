@@ -17,12 +17,12 @@ export type Change = {
 }
 
 export const KIND_TITLES: Record<ChangeKind, string> = {
-  M: 'изменён',
-  A: 'добавлен',
-  U: 'новый, не в Git',
-  D: 'удалён',
-  R: 'переименован',
-  '!': 'конфликт'
+  M: 'modified',
+  A: 'added',
+  U: 'untracked',
+  D: 'deleted',
+  R: 'renamed',
+  '!': 'conflict'
 }
 
 /**

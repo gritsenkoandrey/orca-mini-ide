@@ -38,10 +38,10 @@ test('the CLI alone opens at the line; editor.open is not called first', async (
 
 test('a failing or missing CLI still opens the file and says why the line was not selected', async () => {
   for (const [result, reason] of [
-    [{ code: 'ENOENT' }, 'orca CLI не найден в PATH'],
+    [{ code: 'ENOENT' }, 'orca CLI not found on PATH'],
     [{ code: 1, stderr: 'renderer_unavailable: no window\nmore' }, 'renderer_unavailable: no window'],
     [{ stdout: JSON.stringify({ ok: false, error: { message: 'worktree not found' } }) }, 'worktree not found'],
-    [{ stdout: 'not json' }, 'непонятный ответ CLI']
+    [{ stdout: 'not json' }, 'unexpected CLI answer']
   ] as const) {
     const d = deps(result as Partial<RunResult>)
     assert.deepEqual(await openAtLine(INPUT, d), { opened: true, positioned: false, reason })
@@ -51,6 +51,6 @@ test('a failing or missing CLI still opens the file and says why the line was no
 
 test('a cancelled open does nothing more', async () => {
   const d = deps({ code: 'ABORT_ERR' })
-  assert.deepEqual(await openAtLine(INPUT, d), { opened: false, positioned: false, reason: 'отменено' })
+  assert.deepEqual(await openAtLine(INPUT, d), { opened: false, positioned: false, reason: 'cancelled' })
   assert.deepEqual(d.editor, [])
 })

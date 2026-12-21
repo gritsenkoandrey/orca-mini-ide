@@ -1,8 +1,11 @@
-// `git status` for the «Изменённые» filter. Read-only: `--no-optional-locks` keeps git from even
+// `git status` for the "Changed" filter. Read-only: `--no-optional-locks` keeps git from even
 // refreshing the index, and nothing here stages, resets or writes.
+import { NO_MARKS, allAdded, parseUnifiedZero, type LineMarks } from './diff'
 import type { Change, ChangeKind } from './changes'
 import { isExcludedDir, isScript, type MiniIdeConfig } from './config'
 import { run, type RunResult } from './exec'
+import { readdir } from 'node:fs/promises'
+import * as nodePath from 'node:path'
 
 /** A raw porcelain v1 entry: XY, the path and, for renames and copies, the source path. */
 export type RawEntry = { x: string; y: string; path: string; from?: string }
@@ -83,8 +86,76 @@ function failure(result: RunResult): string {
   return (result.stderr.trim() || String(result.code)).split('\n')[0].slice(0, 300)
 }
 
-/** Runs git in the project root. Never rejects; an abort comes back as an error. */
+/** Folders never searched for nested repositories: Unity's caches, builds and packages. */
+const SKIP_DIRS = new Set(['library', 'temp', 'logs', 'obj', 'bin', 'build', 'builds', 'node_modules', 'packages', 'usersettings'])
+
+const nestedCache = new Map<string, { at: number; repos: Promise<string[]> }>()
+
+/**
+ * Folders under `root` (relative, with `/`) that hold their own repository, up to `depth` levels
+ * down: an opened folder may keep the Unity project and its `.git` one level deeper. Stops going
+ * down at a repository. Cached for a minute.
+ */
+export function nestedRepos(root: string, depth = 3): Promise<string[]> {
+  const cached = nestedCache.get(root)
+  if (cached && Date.now() - cached.at < 60_000) return cached.repos
+  const repos = (async () => {
+    const found: string[] = []
+    const visit = async (rel: string, level: number): Promise<void> => {
+      if (found.length >= 20) return
+      const entries = await readdir(nodePath.join(root, rel), { withFileTypes: true }).catch(() => [])
+      if (rel && entries.some((e) => e.name === '.git')) {
+        found.push(rel)
+        return
+      }
+      if (level >= depth) return
+      for (const e of entries) {
+        if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name.toLowerCase())) continue
+        await visit(rel ? `${rel}/${e.name}` : e.name, level + 1)
+      }
+    }
+    await visit('', 0)
+    return found.sort()
+  })()
+  nestedCache.set(root, { at: Date.now(), repos })
+  return repos
+}
+
+/**
+ * Where to run git for a file of the project: the repository folder holding it (the project root,
+ * or a nested repository), and the file's path from there.
+ */
+export async function repoOf(root: string, path: string): Promise<{ cwd: string; path: string }> {
+  const nested = (await nestedRepos(root)).filter((r) => path.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0]
+  return nested ? { cwd: nodePath.join(root, nested), path: path.slice(nested.length + 1) } : { cwd: root, path }
+}
+
+/**
+ * Changes in the project. When the project folder is not in a repository, the repositories
+ * inside it count instead, with paths from the project folder. Never rejects.
+ */
 export async function gitStatus(root: string, signal?: AbortSignal): Promise<GitStatus> {
+  const own = await statusIn(root, signal)
+  if (own.status !== 'not-repo') return own
+  const repos = await nestedRepos(root)
+  if (!repos.length) return own
+  const changes: Change[] = []
+  let ms = 0
+  let failed: GitStatus | null = null
+  for (const repo of repos) {
+    const result = await statusIn(nodePath.join(root, repo), signal)
+    if (result.status !== 'ok') {
+      failed ??= result
+      continue
+    }
+    ms += result.ms
+    for (const c of result.changes) changes.push({ ...c, path: `${repo}/${c.path}`, ...(c.oldPath ? { oldPath: `${repo}/${c.oldPath}` } : {}) })
+  }
+  return failed && !changes.length && failed.status !== 'not-repo' ? failed : { status: 'ok', changes, ms }
+}
+
+/** Runs git in one folder. Never rejects; an abort comes back as an error. */
+async function statusIn(root: string, signal?: AbortSignal): Promise<GitStatus> {
   const base = ['--no-optional-locks', '-c', 'core.quotepath=off']
   const prefix = await run('git', [...base, 'rev-parse', '--show-prefix'], { cwd: root, signal })
   if (prefix.code === 'ENOENT') return { status: 'no-git' }
@@ -98,4 +169,24 @@ export async function gitStatus(root: string, signal?: AbortSignal): Promise<Git
   )
   if (status.code !== 0) return { status: 'error', message: failure(status) }
   return { status: 'ok', changes: toChanges(parsePorcelainZ(status.stdout), prefix.stdout.trim()), ms: prefix.ms + status.ms }
+}
+
+/**
+ * Changed lines of one saved file against HEAD, for the reader's gutter. Read-only, like
+ * `gitStatus`. Untracked files are all new; ignored files, files outside a repository and a
+ * missing Git give no marks.
+ */
+export async function lineMarks(project: string, file: string, lineCount: number, signal?: AbortSignal): Promise<LineMarks> {
+  const { cwd: root, path } = await repoOf(project, file)
+  const base = ['--no-optional-locks', '-c', 'core.quotepath=off']
+  const tracked = await run('git', [...base, 'ls-files', '--error-unmatch', '--', path], { cwd: root, signal })
+  if (tracked.code === 'ENOENT' || /not a git repository/i.test(tracked.stderr)) return NO_MARKS
+  if (tracked.code !== 0) {
+    const ignored = await run('git', [...base, 'check-ignore', '-q', '--', path], { cwd: root, signal })
+    return ignored.code === 0 ? NO_MARKS : allAdded(lineCount)
+  }
+  const diff = await run('git', [...base, 'diff', '-U0', '--no-color', '--no-ext-diff', 'HEAD', '--', path], { cwd: root, signal })
+  // No HEAD yet (a repository without commits): everything tracked is new.
+  if (diff.code !== 0) return /HEAD|revision|ambiguous/i.test(diff.stderr) ? allAdded(lineCount) : NO_MARKS
+  return parseUnifiedZero(diff.stdout)
 }

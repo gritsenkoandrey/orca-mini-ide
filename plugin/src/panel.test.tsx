@@ -41,11 +41,11 @@ test('shows the focused project tree and follows a switch', async () => {
   const view = await mount(panel, { host: host() })
   await view.emit('workspace.changed', context('a'))
   assert.ok(view.find({ text: 'Alpha · main' }))
-  assert.ok(view.find({ text: '3 скрипта' }))
+  assert.ok(view.find({ text: '3 scripts' }))
 
   await view.emit('workspace.changed', context('b'))
   assert.ok(view.find({ text: 'Beta · main' }))
-  assert.ok(view.find({ text: '1 скрипт' }))
+  assert.ok(view.find({ text: '1 script' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
@@ -73,7 +73,7 @@ test('a failed open shows why', async () => {
   const view = await mount(panel, {
     host: host({
       'file.open': () => {
-        throw Object.assign(new Error('Файл не найден: Assets/Gone.cs'), { code: 'not_found' })
+        throw Object.assign(new Error('File not found: Assets/Gone.cs'), { code: 'not_found' })
       }
     })
   })
@@ -82,7 +82,7 @@ test('a failed open shows why', async () => {
   await view.expand(TREE, 'd:Assets/Scripts')
   await view.expand(TREE, 'd:Assets/Scripts/UI')
   await view.activateItem(TREE, 'f:Assets/Scripts/UI/Menu.cs')
-  assert.match(String(view.summary()), /Файл не открылся/)
+  assert.match(String(view.summary()), /File did not open/)
   await view.unmount()
 })
 
@@ -100,7 +100,7 @@ test('a slow answer for the old project never replaces the new one', async () =>
   await first
   await new Promise((r) => setTimeout(r, 120))
   assert.ok(view.find({ text: 'New · main' }))
-  assert.ok(view.find({ text: '1 скрипт' }))
+  assert.ok(view.find({ text: '1 script' }))
   assert.equal(view.find({ text: 'Old · main' }), null)
   await view.unmount()
 })
@@ -110,7 +110,7 @@ test('no project, an unsupported one, and a project without scripts', async () =
     host: host({
       'workspace.resolve': ({ workspaceId }) =>
         workspaceId === 'r'
-          ? { status: 'unsupported', workspaceId: 'r', reason: 'Проект на удалённом хосте' }
+          ? { status: 'unsupported', workspaceId: 'r', reason: 'The project is on a remote host' }
           : workspaceId === 'e'
             ? ok('e', 'Empty')
             : { status: 'none' },
@@ -118,12 +118,12 @@ test('no project, an unsupported one, and a project without scripts', async () =
     })
   })
   await view.emit('workspace.changed', context(null))
-  assert.match(String(view.summary()), /Нет открытого проекта/)
+  assert.match(String(view.summary()), /No open project/)
   await view.emit('workspace.changed', context('r'))
-  assert.match(String(view.summary()), /Проект недоступен/)
-  assert.ok(view.find({ text: /удалённом хосте/ }))
+  assert.match(String(view.summary()), /Project unavailable/)
+  assert.ok(view.find({ text: /remote host/ }))
   await view.emit('workspace.changed', context('e'))
-  assert.match(String(view.summary()), /Скриптов не найдено/)
+  assert.match(String(view.summary()), /No scripts found/)
   await view.unmount()
 })
 
@@ -136,11 +136,8 @@ test('loads the focused project even if no workspace.changed event arrives', asy
 })
 
 test('plural forms', () => {
-  const forms: [string, string, string] = ['скрипт', 'скрипта', 'скриптов']
-  assert.deepEqual(
-    [1, 2, 5, 11, 12, 21, 22, 25, 111, 1004].map((n) => panel.plural(n, forms)),
-    ['скрипт', 'скрипта', 'скриптов', 'скриптов', 'скриптов', 'скрипт', 'скрипта', 'скриптов', 'скриптов', 'скрипта']
-  )
+  assert.deepEqual([0, 1, 2, 21].map((n) => panel.plural(n, 'script')), ['scripts', 'script', 'scripts', 'scripts'])
+  assert.equal(panel.plural(2, 'match', 'matches'), 'matches')
 })
 
 const CHANGES: Change[] = [
@@ -170,25 +167,25 @@ function itemOf(view: Awaited<ReturnType<typeof mount>>, key: string): Record<st
   return walk(find(view.tree())?.props?.items)
 }
 
-test('«Изменённые» shows only changed scripts, opens their folders, and marks each change', async () => {
+test('"Changed" shows only changed scripts, opens their folders, and marks each change', async () => {
   const view = await mount(panel, {
     host: host({ 'git.status': ({ workspaceId }) => gitOf(workspaceId, CHANGES, 7), 'file.open': () => ({ opened: true }) })
   })
   await view.emit('workspace.changed', context('a'))
-  assert.ok(view.find({ text: 'Изменённые · 3' }))
-  // «Все» shows the letters too, on files that exist.
+  assert.ok(view.find({ text: 'Changed · 3' }))
+  // "All" shows the letters too, on files that exist.
   await view.expand(TREE, 'd:Assets')
   await view.expand(TREE, 'd:Assets/Scripts')
   await view.expand(TREE, 'd:Assets/Scripts/UI')
-  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Player.cs')?.description, 'M · изменён')
+  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Player.cs')?.description, 'M · modified')
 
-  await view.press({ text: 'Изменённые · 3' })
+  await view.press({ text: 'Changed · 3' })
   assert.equal(view.persisted.workspace['filter.changed'], true)
-  assert.ok(view.find({ text: '3 изменённых скрипта' }))
+  assert.ok(view.find({ text: '3 changed scripts' }))
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
-  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Renamed.cs')?.description, 'R · переименован ← Old.cs')
+  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Renamed.cs')?.description, 'R · renamed ← Old.cs')
   const gone = itemOf(view, 'f:Assets/Scripts/Gone.cs')
-  assert.equal(gone?.description, 'D · удалён')
+  assert.equal(gone?.description, 'D · deleted')
   assert.equal(gone?.disabled, true)
 
   // A deleted file is never opened.
@@ -196,8 +193,8 @@ test('«Изменённые» shows only changed scripts, opens their folders, 
   await view.activateItem(TREE, 'f:Assets/Scripts/Gone.cs').catch(() => undefined)
   assert.ok(!JSON.stringify(view.host.calls.slice(before)).includes('file.open'))
 
-  await view.press({ text: 'Все' })
-  assert.ok(view.find({ text: '3 скрипта' }))
+  await view.press({ text: 'All' })
+  assert.ok(view.find({ text: '3 scripts' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
@@ -234,10 +231,10 @@ test('no changes, no git, not a repository and a git error look different', asyn
     await view.emit('workspace.changed', context(id))
     seen.push(String(view.summary()))
   }
-  assert.match(seen[0], /Нет изменённых скриптов/)
-  assert.match(seen[1], /Git не найден/)
-  assert.match(seen[2], /Проект не под Git/)
-  assert.match(seen[3], /Ошибка Git/)
+  assert.match(seen[0], /No changed scripts/)
+  assert.match(seen[1], /Git not found/)
+  assert.match(seen[2], /Not a Git repository/)
+  assert.match(seen[3], /Git error/)
   await view.unmount()
 })
 
@@ -248,7 +245,7 @@ test('name search filters the tree, opens matching folders and keeps the query p
   await view.emit('workspace.changed', context('a'))
   await view.type(SEARCH, 'player')
   assert.equal(view.persisted.workspace['search.name'], 'player')
-  assert.ok(view.find({ text: 'Найдено 2 из 3 скриптов' }))
+  assert.ok(view.find({ text: 'Found 2 of 3 scripts' }))
   assert.ok(view.expandedOf(TREE).includes('d:Assets/Scripts/UI'))
   assert.ok(itemOf(view, 'f:Assets/Scripts/Character/Player.cs'))
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
@@ -256,30 +253,30 @@ test('name search filters the tree, opens matching folders and keeps the query p
   assert.deepEqual(view.persisted.workspace['tree.expanded'] ?? [], [])
 
   await view.type(SEARCH, 'ui/menu', { replace: true })
-  assert.ok(view.find({ text: 'Найдено 1 из 3 скриптов' }))
+  assert.ok(view.find({ text: 'Found 1 of 3 scripts' }))
 
   await view.type(SEARCH, 'zzz', { replace: true })
-  assert.match(String(view.summary()), /Ничего не найдено/)
+  assert.match(String(view.summary()), /Nothing found/)
 
-  await view.press({ label: 'Очистить поиск' })
-  assert.ok(view.find({ text: '3 скрипта' }))
+  await view.press({ label: 'Clear search' })
+  assert.ok(view.find({ text: '3 scripts' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
 
-test('name search works inside «Изменённые»', async () => {
+test('name search works inside "Changed"', async () => {
   const view = await mount(panel, {
     host: host({ 'git.status': ({ workspaceId }) => gitOf(workspaceId, CHANGES) }),
     persisted: { workspace: { 'filter.changed': true } }
   })
   await view.emit('workspace.changed', context('a'))
   await view.type(SEARCH, 'player')
-  assert.ok(view.find({ text: 'Найдено 1 из 3 изменённых скриптов' }))
+  assert.ok(view.find({ text: 'Found 1 of 3 changed scripts' }))
   assert.ok(itemOf(view, 'f:Assets/Scripts/UI/Player.cs'))
   assert.equal(itemOf(view, 'f:Assets/Scripts/Character/Player.cs'), undefined)
   await view.type(SEARCH, 'menu', { replace: true })
-  assert.match(String(view.summary()), /Ничего не найдено/)
+  assert.match(String(view.summary()), /Nothing found/)
   await view.unmount()
 })
 
@@ -289,7 +286,7 @@ test('too many matches keep folders closed', async () => {
   await view.emit('workspace.changed', context('a'))
   await view.type(SEARCH, 'script')
   assert.deepEqual(view.expandedOf(TREE), [])
-  assert.ok(view.find({ text: /уточните запрос/ }))
+  assert.ok(view.find({ text: /narrow the query/ }))
   await view.unmount()
 })
 
@@ -314,7 +311,7 @@ function textAnswer(input: { workspaceId: string; query: string }, matches = MAT
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-test('text search: modes, debounce, results grouped by file, options and «Изменённые»', async () => {
+test('text search: modes, debounce, results grouped by file, options and "Changed"', async () => {
   const requests: Record<string, unknown>[] = []
   const opened: unknown[] = []
   const view = await mount(panel, {
@@ -330,7 +327,7 @@ test('text search: modes, debounce, results grouped by file, options and «Из�
     })
   })
   await view.emit('workspace.changed', context('a'))
-  await view.press({ text: 'Текст в коде' })
+  await view.press({ text: 'Text' })
   assert.equal(view.persisted.workspace['search.mode'], 'text')
   await view.type(SEARCH, 'S')
   await view.type(SEARCH, 'top')
@@ -340,7 +337,7 @@ test('text search: modes, debounce, results grouped by file, options and «Из�
   assert.equal(requests.length, 1)
   assert.equal(requests[0].query, 'Stop')
   assert.equal(requests[0].changedOnly, false)
-  assert.ok(view.find({ text: '2 совпадения в 2 из 3 файлов' }))
+  assert.ok(view.find({ text: '2 matches in 2 of 3 files' }))
   const key = panel.matchKey(MATCHES[0])
   assert.equal(itemOf(view, key)?.label, '41  void Stop()')
   assert.deepEqual(panel.matchOf(key), { path: MATCHES[0].path, line: 41, column: 10 })
@@ -352,20 +349,20 @@ test('text search: modes, debounce, results grouped by file, options and «Из�
   assert.equal(requests.at(-1)?.caseSensitive, true)
   await view.press({ text: 'W' })
   assert.equal(requests.at(-1)?.wholeWord, true)
-  await view.press({ text: 'Изменённые · 0' })
+  await view.press({ text: 'Changed · 0' })
   assert.equal(requests.at(-1)?.changedOnly, true)
-  await view.press({ text: 'Все' })
+  await view.press({ text: 'All' })
   assert.equal(requests.at(-1)?.changedOnly, false)
 
   // Back to names: the tree returns, without the text query's results.
-  await view.press({ text: 'Имя файла' })
-  assert.ok(view.find({ text: '3 скрипта' }))
+  await view.press({ text: 'File name' })
+  assert.ok(view.find({ text: '3 scripts' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
 
-test('text search: «Ещё» asks for the next page, and nothing found says where it looked', async () => {
+test('text search: "More" asks for the next page, and nothing found says where it looked', async () => {
   const limits: number[] = []
   const view = await mount(panel, {
     host: host({
@@ -378,39 +375,39 @@ test('text search: «Ещё» asks for the next page, and nothing found says whe
   })
   await view.emit('workspace.changed', context('a'))
   await view.settled()
-  assert.ok(view.find({ text: 'Ещё 200 из 448' }))
-  await view.press({ text: 'Ещё 200 из 448' })
+  assert.ok(view.find({ text: '200 more of 448' }))
+  await view.press({ text: '200 more of 448' })
   assert.deepEqual(limits.slice(-1), [panel.TEXT_PAGE * 2])
 
   await view.type(SEARCH, 'none', { replace: true, submit: true })
   await view.settled()
-  assert.match(String(view.summary()), /Ничего не найдено/)
+  assert.match(String(view.summary()), /Nothing found/)
   await view.unmount()
 })
 
 test('text summary wording', () => {
-  assert.equal(panel.textSummary(1, 1, 1), '1 совпадение в 1 из 1 файла')
-  assert.equal(panel.textSummary(2, 2, 3), '2 совпадения в 2 из 3 файлов')
-  assert.equal(panel.textSummary(25, 21, 21), '25 совпадений в 21 из 21 файла')
+  assert.equal(panel.textSummary(1, 1, 1), '1 match in 1 of 1 file')
+  assert.equal(panel.textSummary(2, 2, 3), '2 matches in 2 of 3 files')
+  assert.equal(panel.textSummary(25, 21, 21), '25 matches in 21 of 21 files')
 })
 
 test('a match opened without its line says so', async () => {
   const view = await mount(panel, {
     host: host({
       'search.text': (input) => textAnswer(input),
-      'file.openAt': () => ({ opened: true, positioned: false, reason: 'orca CLI не найден в PATH' })
+      'file.openAt': () => ({ opened: true, positioned: false, reason: 'orca CLI not found on PATH' })
     }),
     persisted: { workspace: { 'search.mode': 'text', 'search.text': 'Stop' } }
   })
   await view.emit('workspace.changed', context('a'))
   await view.settled()
   await view.activateItem(TREE, panel.matchKey(MATCHES[1]))
-  assert.match(String(view.summary()), /не на строке 18/)
-  assert.ok(view.find({ text: /orca CLI не найден/ }))
+  assert.match(String(view.summary()), /not at line 18/)
+  assert.ok(view.find({ text: /orca CLI not found/ }))
   await view.unmount()
 })
 
-const LAST = 'Показать в дереве последний открытый из панели'
+const LAST = 'Reveal the file last opened from this panel'
 
 test('reveal: shows the last opened file in the full tree, then returns to the results', async () => {
   const view = await mount(panel, {
@@ -426,7 +423,7 @@ test('reveal: shows the last opened file in the full tree, then returns to the r
   await view.selectItem(TREE, 'f:Assets/Scripts/UI/Menu.cs')
   assert.equal(view.persisted.workspace['open.last'], 'Assets/Scripts/UI/Menu.cs')
   await view.type(SEARCH, 'player', { replace: true })
-  await view.press({ text: 'Изменённые · 3' })
+  await view.press({ text: 'Changed · 3' })
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
 
   await view.press({ label: LAST })
@@ -440,10 +437,10 @@ test('reveal: shows the last opened file in the full tree, then returns to the r
   await view.press({ label: LAST })
   assert.ok(!JSON.stringify(view.host.calls.slice(opens)).includes('file.open'))
 
-  await view.press({ text: 'Вернуться к результатам' })
+  await view.press({ text: 'Back to results' })
   assert.equal(view.persisted.workspace['filter.changed'], true)
   assert.equal(view.persisted.workspace['search.name'], 'player')
-  assert.equal(view.find({ text: 'Вернуться к результатам' }), null)
+  assert.equal(view.find({ text: 'Back to results' }), null)
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -464,13 +461,13 @@ test('reveal: hides text results for a while; a manual change drops the way back
   await view.press({ label: LAST })
   assert.equal(view.persisted.workspace['search.mode'], 'name')
   assert.equal(view.persisted.workspace['tree.selected'], 'f:' + MATCHES[0].path)
-  await view.press({ text: 'Вернуться к результатам' })
+  await view.press({ text: 'Back to results' })
   assert.equal(view.persisted.workspace['search.mode'], 'text')
-  assert.ok(view.find({ text: '2 совпадения в 2 из 3 файлов' }))
+  assert.ok(view.find({ text: '2 matches in 2 of 3 files' }))
 
   await view.press({ label: LAST })
   await view.type(SEARCH, 'x')
-  assert.equal(view.find({ text: 'Вернуться к результатам' }), null)
+  assert.equal(view.find({ text: 'Back to results' }), null)
   await view.unmount()
 })
 
@@ -480,12 +477,12 @@ test('reveal: a file missing from the tree says so; the active tab wins when Orc
   })
   await view.emit('workspace.changed', context('a'))
   await view.settled()
-  await view.press({ label: 'Показать открытый файл в дереве' })
+  await view.press({ label: 'Reveal the open file in the tree' })
   assert.equal(view.persisted.workspace['tree.selected'], 'f:Assets/Scripts/Character/Player.cs')
 
   panel.revealInTree('Assets/Gone.cs')
   await view.settled()
-  assert.match(String(view.summary()), /Файла нет в дереве/)
+  assert.match(String(view.summary()), /File is not in the tree/)
   await view.unmount()
 })
 
@@ -512,5 +509,31 @@ test('switching projects during a text search never shows the old project’s ma
   assert.ok(itemOf(view, panel.matchKey({ path: 'Beta.cs', line: 3, column: 1 })))
   assert.equal(itemOf(view, panel.matchKey(MATCHES[0])), undefined)
   assert.ok(view.find({ text: 'Beta · main' }))
+  await view.unmount()
+})
+
+test('files changed on disk: Git is read again, the tree only when files came or went', async () => {
+  let files = FILES
+  const view = await mount(panel, { host: host({ 'tree.list': ({ workspaceId }: { workspaceId: string }) => treeOf(workspaceId, files) }) })
+  await view.emit('workspace.changed', context('a'))
+  const count = (name: string) => view.host.calls.filter((c) => (c as { method?: string; name?: string }).name === name || JSON.stringify(c).includes(`"${name}"`)).length
+  const git = count('git.status')
+  const tree = count('tree.list')
+
+  await view.post('project.changed', { workspaceId: 'a', paths: ['Assets/Scripts/UI/Menu.cs'], structure: false, git: false })
+  await view.settled()
+  assert.equal(count('git.status'), git + 1)
+  assert.equal(count('tree.list'), tree)
+
+  files = [...FILES, 'Assets/New.cs']
+  await view.post('project.changed', { workspaceId: 'a', paths: ['Assets/New.cs'], structure: true, git: false })
+  await view.settled()
+  assert.equal(count('tree.list'), tree + 1)
+  assert.ok(view.find({ text: '4 scripts' }))
+
+  await view.post('project.changed', { workspaceId: 'other', paths: [], structure: true, git: true })
+  await view.settled()
+  assert.equal(count('tree.list'), tree + 1)
+  assert.deepEqual(view.errors, [])
   await view.unmount()
 })

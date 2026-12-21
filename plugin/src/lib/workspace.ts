@@ -27,14 +27,14 @@ export async function resolveWorkspace(host: WorkspaceHost, workspaceId: string 
   if (!row) return { status: 'none' }
 
   if (row.hostId !== null && row.hostId !== 'local') {
-    return { status: 'unsupported', workspaceId: id, reason: 'Проект на удалённом хосте: Mini IDE работает только с локальными проектами.' }
+    return { status: 'unsupported', workspaceId: id, reason: 'The project is on a remote host: Mini IDE works with local projects only.' }
   }
 
   const root = normalizeRoot(row.path)
   try {
     if (!(await fs.stat(root)).isDirectory()) throw new Error('not a directory')
   } catch {
-    return { status: 'unsupported', workspaceId: id, reason: `Папка проекта недоступна: ${root}` }
+    return { status: 'unsupported', workspaceId: id, reason: `Project folder is unavailable: ${root}` }
   }
 
   return {

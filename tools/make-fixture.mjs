@@ -6,7 +6,7 @@
 // it was made by this script (it holds a .mini-ide-fixture marker). --no-git writes the same files
 // without a repository, for checking that the tree and search work without Git.
 //
-// What it leaves behind, for the «Изменённые» filter (7 scripts, 9 changes in total):
+// What it leaves behind, for the "Changed" filter (7 scripts, 9 changes in total):
 //   M  Assets/Scripts/Character/Player.cs        changed on disk
 //   M  Assets/Scripts/UI/Player.cs               staged, then changed again (MM: counted once)
 //   R  Assets/Scripts/Renamed.cs ← Old.cs        renamed with git mv

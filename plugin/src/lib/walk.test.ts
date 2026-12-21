@@ -63,7 +63,7 @@ test('follows a junction inside the project, never one that leads out', async ()
 test('custom extensions, a limit, and cancellation', async () => {
   const { base, root } = await fixture()
   try {
-    const unity = await walkScripts(root, parseConfig({ scriptExtensions: '.unity' }))
+    const unity = await walkScripts(root, parseConfig({ filesCSharp: false, scriptExtensions: '.unity' }))
     assert.deepEqual(unity.files, ['Assets/Scenes/Main.unity'])
 
     const limited = await walkScripts(root, parseConfig({}), { limit: 2 })

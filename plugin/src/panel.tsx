@@ -1,4 +1,4 @@
-// Mini IDE «Скрипты» panel. State lives in atoms; the worker does all file and process work.
+// Mini IDE "Scripts" panel. State lives in atoms; the worker does all file and process work.
 import {
   atom,
   Box,
@@ -26,6 +26,7 @@ import { filterByName } from './lib/filter'
 import { decodeChanges, KIND_TITLES, type Change, type ChangeKind } from './lib/changes'
 import { ancestorKeys, buildIndex, fileKey, filePathOf, toItems, type Decorate, type FileChildren } from './lib/tree'
 import type { GitAnswer, TextSearchAnswer, ToolsInfo, WorkspaceAnswer } from './protocol'
+import { ConsoleView, ErrorsView, UnityBar, errorCount, pollUnity, setupUnity, unityEditor, view } from './panel-unity'
 
 type Loaded = { state: 'loading' } | { state: 'ready'; answer: WorkspaceAnswer } | { state: 'error'; message: string }
 
@@ -65,7 +66,7 @@ const searchMode = atom<'name' | 'text'>('search.mode', 'name', { persist: 'work
 const textQuery = atom<string>('search.text', '', { persist: 'workspace' })
 const caseSensitive = atom<boolean>('search.case', false, { persist: 'workspace' })
 const wholeWord = atom<boolean>('search.word', false, { persist: 'workspace' })
-/** How many matches to ask for; «Ещё» raises it. */
+/** How many matches to ask for; "More" raises it. */
 export const TEXT_PAGE = 200
 const textLimit = atom(TEXT_PAGE)
 /** Delay after the last key before a text search starts. */
@@ -77,14 +78,19 @@ type TextState =
   | { state: 'ready'; answer: TextSearchAnswer }
   | { state: 'error'; message: string }
 const textResult = atom<TextState>({ state: 'idle' })
+/** The replacement for a text search, and whether the person is confirming "replace all". */
+const replaceText = atom('')
+const replaceAsk = atom(false)
+const replaceNotice = atom<{ tone: 'success' | 'danger'; text: string } | null>(null)
+const replaceBusy = atom(false)
 /** True while a text search runs over results already shown. */
 const textBusy = atom(false)
 
-/** The last file opened from this panel, per workspace: what «показать в дереве» finds. */
+/** The last file opened from this panel, per workspace: what "reveal in tree" finds. */
 const lastOpened = atom<string>('open.last', '', { persist: 'workspace' })
 /** Whether this Orca tells plugins its active editor tab (a future editor.getActiveFile). */
 const activeSupported = atom(false)
-/** The view before «показать в дереве» cleared a filter, for «Вернуться к результатам». */
+/** The view before "reveal in tree" cleared a filter, for "Back to results". */
 type ViewSnapshot = { changedOnly: boolean; searchMode: 'name' | 'text'; nameQuery: string }
 const revealSnapshot = atom<ViewSnapshot | null>(null)
 
@@ -134,7 +140,7 @@ const visibleFiles = derived(() => {
 })
 const index = derived(() => buildIndex(read(visibleFiles)))
 
-/** Whether folders of the shown files open on their own: in «Изменённые» and while searching. */
+/** Whether folders of the shown files open on their own: in "Changed" and while searching. */
 const autoOpen = derived(() => (read(showChanged) || read(searching)) && read(visibleFiles).length <= AUTO_OPEN_LIMIT)
 
 /** Open folders: the person's, plus those a filter opens unless the person closed them. */
@@ -247,12 +253,9 @@ function errorText(error: unknown): string {
   return e.message || e.code || String(error)
 }
 
-export function plural(n: number, forms: [string, string, string]): string {
-  const mod10 = n % 10
-  const mod100 = n % 100
-  if (mod10 === 1 && mod100 !== 11) return forms[0]
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return forms[1]
-  return forms[2]
+/** `one` for 1, else `many`: "1 script", "3 scripts". */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return n === 1 ? one : many
 }
 
 function currentWorkspaceId(): string | null {
@@ -388,6 +391,7 @@ function toggleOption(option: typeof caseSensitive): void {
 }
 
 function setChangedOnly(value: boolean): void {
+  set(view, 'scripts')
   if (read(changedOnly) === value) return
   set(revealSnapshot, null)
   set(changedOnly, value)
@@ -449,7 +453,7 @@ async function openFile(path: string): Promise<void> {
     const answer = await plugin.request('file.open', { workspaceId, path })
     if (answer.opened) set(lastOpened, path)
   } catch (error) {
-    set(openNotice, { title: 'Файл не открылся', text: errorText(error) })
+    set(openNotice, { title: 'File did not open', text: errorText(error) })
   }
 }
 
@@ -492,8 +496,8 @@ export function revealInTree(path: string): void {
   const known = t.state === 'ready' && t.files.split('\n').includes(path)
   if (!known) {
     set(openNotice, {
-      title: 'Файла нет в дереве',
-      text: `${path}: удалён, переименован или исключён настройками.`
+      title: 'File is not in the tree',
+      text: `${path} was deleted, renamed or excluded in settings.`
     })
     return
   }
@@ -514,10 +518,10 @@ export function revealInTree(path: string): void {
 async function revealOpened(): Promise<void> {
   const path = await revealTarget()
   if (path) revealInTree(path)
-  else set(openNotice, { title: 'Нечего показывать', text: 'Сначала откройте файл из этой панели.' })
+  else set(openNotice, { title: 'Nothing to reveal', text: 'Open a file from this panel first.' })
 }
 
-/** Puts back the filter, search mode and query that «показать в дереве» cleared. */
+/** Puts back the filter, search mode and query that "reveal in tree" cleared. */
 export function returnToResults(): void {
   const snap = read(revealSnapshot)
   if (!snap) return
@@ -540,13 +544,13 @@ async function openMatch(match: { path: string; line: number; column: number }):
     if (!run.current()) return
     if (answer.opened) set(lastOpened, match.path)
     if (!answer.positioned && answer.opened) {
-      set(openNotice, { title: `Файл открыт, но не на строке ${match.line}`, text: answer.reason ?? '' })
+      set(openNotice, { title: `File opened, but not at line ${match.line}`, text: answer.reason ?? '' })
     } else if (!answer.opened) {
-      set(openNotice, { title: 'Файл не открылся', text: answer.reason ?? '' })
+      set(openNotice, { title: 'File did not open', text: answer.reason ?? '' })
     }
   } catch (error) {
     if (!run.current()) return
-    set(openNotice, { title: 'Файл не открылся', text: errorText(error) })
+    set(openNotice, { title: 'File did not open', text: errorText(error) })
   } finally {
     run.done()
   }
@@ -589,6 +593,14 @@ export function setup(ctx: PanelContext): void {
       void resolveFocused()
     })
   )
+  // Scripts changed on disk (an agent, Unity): Git state always, the tree when files came or went.
+  ctx.subscriptions.push(
+    plugin.on('project.changed', ({ workspaceId, structure }) => {
+      if (workspaceId !== currentWorkspaceId()) return
+      void loadGit(workspaceId)
+      if (structure) void loadTree(workspaceId)
+    })
+  )
   // New extensions or excluded folders change both the tree and which changes count.
   ctx.subscriptions.push(
     settings.onDidChange(() => {
@@ -608,6 +620,7 @@ export function setup(ctx: PanelContext): void {
     },
     { once: true }
   )
+  setupUnity({ workspace: currentWorkspaceId, open: (path, line) => void openMatch({ path, line, column: 1 }), signal: ctx.signal })
   // Don't rely on the first event alone: if it never comes, the panel still loads.
   if (focusedId === undefined) void resolveFocused()
   void loadTools(false)
@@ -617,22 +630,22 @@ export function setup(ctx: PanelContext): void {
 function gitUnavailable(g: GitState): { tone: 'neutral' | 'warning' | 'danger'; title: string; text: string } | null {
   if (g.state !== 'ready') return null
   const a = g.answer
-  if (a.status === 'no-git') return { tone: 'warning', title: 'Git не найден', text: 'Установите Git и нажмите ↻: фильтр изменений заработает. Дерево работает и без него.' }
-  if (a.status === 'not-repo') return { tone: 'neutral', title: 'Проект не под Git', text: 'Фильтр изменений работает только в Git-репозитории.' }
-  if (a.status === 'error') return { tone: 'danger', title: 'Ошибка Git', text: a.message }
+  if (a.status === 'no-git') return { tone: 'warning', title: 'Git not found', text: 'Install Git and press ↻ to use the changes filter. The tree works without it.' }
+  if (a.status === 'not-repo') return { tone: 'neutral', title: 'Not a Git repository', text: 'The changes filter works in Git repositories only.' }
+  if (a.status === 'error') return { tone: 'danger', title: 'Git error', text: a.message }
   return null
 }
 
 function RevealButton() {
   const supported = read(activeSupported)
   const last = read(lastOpened)
-  const label = supported ? 'Показать открытый файл в дереве' : 'Показать в дереве последний открытый из панели'
+  const label = supported ? 'Reveal the open file in the tree' : 'Reveal the file last opened from this panel'
   const ready = currentWorkspaceId() !== null && (supported || last !== '')
   const tooltip = ready
     ? supported
       ? label
       : `${label}: ${last.slice(last.lastIndexOf('/') + 1)}`
-    : 'Сначала откройте файл из этой панели. Активную вкладку Orca плагинам пока не сообщает.'
+    : 'Open a file from this panel first. Orca does not tell plugins the active tab yet.'
   return <IconButton icon="file" label={label} tooltip={tooltip} variant="ghost" size="sm" disabled={!ready} onPress={() => void revealOpened()} />
 }
 
@@ -640,30 +653,50 @@ function ReturnBar() {
   if (!read(revealSnapshot)) return null
   return (
     <Button size="sm" variant="outline" icon="collapse" onPress={returnToResults}>
-      Вернуться к результатам
+      Back to results
     </Button>
   )
 }
 
+function showView(next: 'errors' | 'console'): void {
+  set(view, read(view) === next ? 'scripts' : next)
+  void pollUnity(true)
+}
+
 function FilterBar() {
   const g = read(git)
-  const active = read(changedOnly)
+  const current = read(view)
+  const active = current === 'scripts' && read(changedOnly)
+  const all = current === 'scripts' && !read(changedOnly)
+  const errors = errorCount()
+  const connected = !!read(unityEditor)?.connected
   const count = g.state === 'ready' && g.answer.status === 'ok' ? g.answer.count : null
   const off = gitUnavailable(g)
   return (
     <Row gap="xs">
-      <Button size="sm" variant={active ? 'ghost' : 'solid'} onPress={() => setChangedOnly(false)}>
-        Все
+      <Button size="sm" variant={all ? 'solid' : 'ghost'} icon="layers" onPress={() => setChangedOnly(false)}>
+        All
       </Button>
       <Button
         size="sm"
         variant={active ? 'solid' : 'ghost'}
         disabled={off !== null && !active}
-        tooltip={off ? `${off.title}. ${off.text}` : 'Незакоммиченные изменения скриптов: на диске и в индексе'}
+        tooltip={off ? `${off.title}. ${off.text}` : 'Uncommitted script changes, on disk and staged'}
+        icon="branch"
         onPress={() => setChangedOnly(true)}
       >
-        {count === null ? 'Изменённые' : `Изменённые · ${count}`}
+        {count === null ? 'Changed' : `Changed · ${count}`}
       </Button>
+      {errors || current === 'errors' ? (
+        <Button size="sm" variant={current === 'errors' ? 'solid' : 'ghost'} icon="error" tooltip="Unity compile errors and exceptions, by file" onPress={() => showView('errors')}>
+          {`Errors · ${errors}`}
+        </Button>
+      ) : null}
+      {connected || current === 'console' ? (
+        <Button size="sm" variant={current === 'console' ? 'solid' : 'ghost'} icon="terminal" tooltip="Unity's console" onPress={() => showView('console')}>
+          Console
+        </Button>
+      ) : null}
     </Row>
   )
 }
@@ -676,11 +709,11 @@ function SearchBox() {
     <Stack gap="xs">
       <Row gap="xs" justify="between" align="center">
         <Row gap="xs">
-          <Button size="sm" variant={mode === 'name' ? 'solid' : 'ghost'} onPress={() => setSearchMode('name')}>
-            Имя файла
+          <Button size="sm" variant={mode === 'name' ? 'solid' : 'ghost'} icon="file" onPress={() => setSearchMode('name')}>
+            File name
           </Button>
-          <Button size="sm" variant={mode === 'text' ? 'solid' : 'ghost'} onPress={() => setSearchMode('text')}>
-            Текст в коде
+          <Button size="sm" variant={mode === 'text' ? 'solid' : 'ghost'} icon="code" onPress={() => setSearchMode('text')}>
+            Text
           </Button>
         </Row>
         {mode === 'text' ? (
@@ -688,7 +721,7 @@ function SearchBox() {
             <Button
               size="sm"
               variant={read(caseSensitive) ? 'solid' : 'ghost'}
-              tooltip="Учитывать регистр"
+              tooltip="Match case"
               onPress={() => toggleOption(caseSensitive)}
             >
               Aa
@@ -696,7 +729,7 @@ function SearchBox() {
             <Button
               size="sm"
               variant={read(wholeWord) ? 'solid' : 'ghost'}
-              tooltip="Слово целиком"
+              tooltip="Whole word"
               onPress={() => toggleOption(wholeWord)}
             >
               W
@@ -707,18 +740,94 @@ function SearchBox() {
       <Row gap="xs" align="center">
         <Box grow>
           <Input
-            label={mode === 'name' ? 'Поиск по имени файла' : 'Поиск текста в коде'}
+            label={mode === 'name' ? 'Search by file name' : 'Search text in code'}
             labelHidden
             type="search"
-            placeholder={mode === 'name' ? 'Имя файла или UI/Menu' : 'Текст, например player.Stop()'}
+            placeholder={mode === 'name' ? 'File name or UI/Menu' : 'Text, e.g. player.Stop()'}
             value={query}
             maxLength={200}
             onChange={setQuery}
             onSubmit={mode === 'text' ? () => void runTextSearch() : undefined}
           />
         </Box>
-        {query ? <IconButton icon="close" label="Очистить поиск" variant="ghost" size="sm" onPress={() => setQuery('')} /> : null}
+        {query ? <IconButton icon="close" label="Clear search" variant="ghost" size="sm" onPress={() => setQuery('')} /> : null}
       </Row>
+    </Stack>
+  )
+}
+
+export async function replaceAll(): Promise<void> {
+  const workspaceId = currentWorkspaceId()
+  if (!workspaceId || read(replaceBusy)) return
+  set(replaceBusy, true)
+  set(replaceAsk, false)
+  try {
+    const r = await plugin.request('search.replace', {
+      workspaceId,
+      query: read(textQuery),
+      caseSensitive: read(caseSensitive),
+      wholeWord: read(wholeWord),
+      changedOnly: read(changedOnly),
+      replacement: read(replaceText)
+    })
+    set(replaceNotice, {
+      tone: r.failed.length ? 'danger' : 'success',
+      text: `Replaced ${r.matches} ${plural(r.matches, 'match', 'matches')} in ${r.files} ${plural(r.files, 'file')}${r.failed.length ? `; could not write ${r.failed.join(', ')}` : ''}. Open tabs reload from disk; Ctrl+Z in a tab does not undo this, Git does.`
+    })
+  } catch (error) {
+    set(replaceNotice, { tone: 'danger', text: errorText(error) })
+  } finally {
+    set(replaceBusy, false)
+    void runTextSearch()
+  }
+}
+
+function ReplaceBox() {
+  const r = read(textResult)
+  if (read(searchMode) !== 'text' || !read(textQuery)) return null
+  const answer = r.state === 'ready' && r.answer.status === 'ok' ? r.answer : null
+  const count = answer?.matchCount ?? 0
+  const notice = read(replaceNotice)
+  return (
+    <Stack gap="xs">
+      <Row gap="xs" align="center">
+        <Box grow>
+          <Input
+            label="Replace with"
+            labelHidden
+            placeholder="Replace with"
+            value={read(replaceText)}
+            maxLength={500}
+            onChange={(v) => {
+              set(replaceText, v)
+              set(replaceAsk, false)
+            }}
+          />
+        </Box>
+        <Button size="sm" variant="outline" disabled={!count || read(replaceBusy)} onPress={() => set(replaceAsk, true)}>
+          Replace all
+        </Button>
+      </Row>
+      {read(replaceAsk) && answer ? (
+        <Callout tone="warning" title={`Replace ${count} ${plural(count, 'match', 'matches')} in ${answer.fileCount} ${plural(answer.fileCount, 'file')}?`}>
+          <Stack gap="xs">
+            <Text size="xs">{`"${read(textQuery)}" → "${read(replaceText)}". The files on disk change at once; Git can undo it.`}</Text>
+            <Row gap="xs">
+              <Button size="sm" variant="solid" onPress={() => void replaceAll()}>
+                Replace
+              </Button>
+              <Button size="sm" variant="ghost" onPress={() => set(replaceAsk, false)}>
+                Cancel
+              </Button>
+            </Row>
+          </Stack>
+        </Callout>
+      ) : null}
+      {notice ? (
+        <Callout tone={notice.tone} title={notice.tone === 'success' ? 'Replaced' : 'Replace failed'}>
+          {notice.text}
+        </Callout>
+      ) : null}
     </Stack>
   )
 }
@@ -726,10 +835,10 @@ function SearchBox() {
 function TextResults() {
   const r = read(textResult)
   const changedMode = read(showChanged)
-  if (r.state === 'idle' || r.state === 'loading') return <Spinner label="Ищу" />
+  if (r.state === 'idle' || r.state === 'loading') return <Spinner label="Searching" />
   if (r.state === 'error') {
     return (
-      <Callout tone="danger" title="Поиск не удался">
+      <Callout tone="danger" title="Search failed">
         {r.message}
       </Callout>
     )
@@ -737,7 +846,7 @@ function TextResults() {
   const a = r.answer
   if (a.status === 'unavailable') {
     return (
-      <Callout tone="warning" title="Поиск недоступен">
+      <Callout tone="warning" title="Search unavailable">
         {a.reason}
       </Callout>
     )
@@ -746,8 +855,8 @@ function TextResults() {
     return (
       <EmptyState
         icon="search"
-        title="Ничего не найдено"
-        description={`Нет «${a.query}» в ${changedMode ? 'изменённых скриптах' : 'скриптах'} (проверено файлов: ${a.searched}).`}
+        title="Nothing found"
+        description={`No "${a.query}" in ${changedMode ? 'changed scripts' : 'scripts'} (${a.searched} files searched).`}
       />
     )
   }
@@ -761,7 +870,7 @@ function TextResults() {
         </Callout>
       ) : null}
       <Tree
-        label="Найденный текст"
+        label="Matches"
         items={read(items)}
         expanded={[...read(openKeys)]}
         selected={read(selectedInView) || undefined}
@@ -772,7 +881,7 @@ function TextResults() {
       />
       {more > 0 ? (
         <Button size="sm" variant="outline" onPress={showMore}>
-          {`Ещё ${Math.min(more, TEXT_PAGE)} из ${more}`}
+          {`${Math.min(more, TEXT_PAGE)} more of ${more}`}
         </Button>
       ) : null}
       <Text muted size="xs">
@@ -782,14 +891,14 @@ function TextResults() {
   )
 }
 
-/** «2 совпадения в 2 из 3 файлов». */
+/** "2 matches in 2 of 3 files". */
 export function textSummary(matches: number, files: number, searched: number): string {
-  return `${matches} ${plural(matches, ['совпадение', 'совпадения', 'совпадений'])} в ${files} из ${searched} ${plural(searched, ['файла', 'файлов', 'файлов'])}`
+  return `${matches} ${plural(matches, 'match', 'matches')} in ${files} of ${searched} ${plural(searched, 'file')}`
 }
 
 function ChangedEmpty() {
   const g = read(git)
-  if (g.state !== 'ready') return <Spinner label="Спрашиваю Git" />
+  if (g.state !== 'ready') return <Spinner label="Asking Git" />
   const off = gitUnavailable(g)
   if (off) {
     return (
@@ -802,25 +911,25 @@ function ChangedEmpty() {
   return (
     <EmptyState
       icon="check"
-      title="Нет изменённых скриптов"
-      description={total > 0 ? `Изменены другие файлы: ${total}.` : 'Всё закоммичено.'}
+      title="No changed scripts"
+      description={total > 0 ? `${total} other ${plural(total, 'file')} changed.` : 'Everything is committed.'}
     />
   )
 }
 
 function TreeView() {
   if (read(textActive)) {
-    // «Изменённые» without git can't narrow the search: say so instead of searching everything.
+    // "Changed" without git can't narrow the search: say so instead of searching everything.
     if (read(changedOnly) && !read(gitUsable)) return <ChangedEmpty />
     return <TextResults />
   }
   const t = read(tree)
   const changedMode = read(changedOnly)
   if (t.state === 'empty') return null
-  if (t.state === 'loading' && !changedMode) return <Spinner label="Читаю проект" />
+  if (t.state === 'loading' && !changedMode) return <Spinner label="Reading the project" />
   if (t.state === 'error' && !changedMode) {
     return (
-      <Callout tone="danger" title="Не удалось прочитать проект">
+      <Callout tone="danger" title="Could not read the project">
         {t.message}
       </Callout>
     )
@@ -830,8 +939,8 @@ function TreeView() {
     return (
       <EmptyState
         icon="code"
-        title="Скриптов не найдено"
-        description={`Ищу файлы ${t.extensions.join(', ')}. Расширения и исключённые папки — в настройках плагина.`}
+        title="No scripts found"
+        description={`Looking for ${t.extensions.join(', ')} files. Extensions and excluded folders are in the plugin settings.`}
       />
     )
   }
@@ -841,21 +950,17 @@ function TreeView() {
     return (
       <EmptyState
         icon="search"
-        title="Ничего не найдено"
-        description={`Нет ${changedMode ? 'изменённых скриптов' : 'скриптов'} с «${query}» в ${query.includes('/') || query.includes('\\') ? 'пути' : 'имени'}.`}
+        title="Nothing found"
+        description={`No ${changedMode ? 'changed scripts' : 'scripts'} with "${query}" in the ${query.includes('/') || query.includes('\\') ? 'path' : 'name'}.`}
       />
     )
   }
   const notice = read(openNotice)
   const count = changedMode ? read(changes).length : t.state === 'ready' ? t.count : 0
-  const noun = changedMode
-    ? plural(count, ['изменённого скрипта', 'изменённых скриптов', 'изменённых скриптов'])
-    : plural(count, ['скрипта', 'скриптов', 'скриптов'])
+  const noun = `${changedMode ? 'changed ' : ''}${plural(count, 'script')}`
   const footer = query
-    ? `Найдено ${shown} из ${count} ${noun}${read(autoOpen) ? '' : ' · уточните запрос, чтобы раскрыть папки'}`
-    : changedMode
-      ? `${count} ${plural(count, ['изменённый скрипт', 'изменённых скрипта', 'изменённых скриптов'])}`
-      : `${count} ${plural(count, ['скрипт', 'скрипта', 'скриптов'])}`
+    ? `Found ${shown} of ${count} ${noun}${read(autoOpen) ? '' : ' · narrow the query to expand folders'}`
+    : `${count} ${noun}`
   return (
     <Stack gap="sm">
       {notice ? (
@@ -864,12 +969,12 @@ function TreeView() {
         </Callout>
       ) : null}
       {!changedMode && t.state === 'ready' && t.truncated ? (
-        <Callout tone="warning" title="Показаны не все файлы">
-          {`Проект слишком большой: показаны первые ${t.count}. Исключите лишние папки в настройках.`}
+        <Callout tone="warning" title="Not all files are shown">
+          {`The project is too large: showing the first ${t.count}. Exclude folders in the settings.`}
         </Callout>
       ) : null}
       <Tree
-        label={changedMode ? 'Изменённые скрипты' : 'Скрипты проекта'}
+        label={changedMode ? 'Changed scripts' : 'Project scripts'}
         items={read(items)}
         expanded={[...read(openKeys)]}
         selected={read(selectedInView) || undefined}
@@ -887,21 +992,21 @@ function TreeView() {
 
 function Body() {
   const loaded = read(workspace)
-  if (loaded.state === 'loading') return <Spinner label="Определяю проект" />
+  if (loaded.state === 'loading') return <Spinner label="Finding the project" />
   if (loaded.state === 'error') {
     return (
-      <Callout tone="danger" title="Воркер не ответил">
+      <Callout tone="danger" title="The worker did not answer">
         {loaded.message}
       </Callout>
     )
   }
   const answer = loaded.answer
   if (answer.status === 'none') {
-    return <EmptyState icon="folder" title="Нет открытого проекта" description="Откройте проект в Orca." />
+    return <EmptyState icon="folder" title="No open project" description="Open a project in Orca." />
   }
   if (answer.status === 'unsupported') {
     return (
-      <Callout tone="warning" title="Проект недоступен">
+      <Callout tone="warning" title="Project unavailable">
         {answer.reason}
       </Callout>
     )
@@ -912,10 +1017,20 @@ function Body() {
       <Text muted size="xs" truncate>
         {ws.branch ? `${ws.name} · ${ws.branch}` : ws.name}
       </Text>
+      <UnityBar />
       <FilterBar />
-      <SearchBox />
-      <ReturnBar />
-      <TreeView />
+      {read(view) === 'errors' ? (
+        <ErrorsView />
+      ) : read(view) === 'console' ? (
+        <ConsoleView />
+      ) : (
+        <Stack gap="sm">
+          <SearchBox />
+          <ReplaceBox />
+          <ReturnBar />
+          <TreeView />
+        </Stack>
+      )}
     </Stack>
   )
 }
@@ -925,12 +1040,12 @@ export default function Panel() {
     <Stack gap="sm">
       <Row justify="between" align="center">
         <Row gap="xs" align="center">
-          <Text weight="semibold">Скрипты</Text>
-          {read(reloading) || read(textBusy) ? <Spinner label="Обновляю" labelHidden /> : null}
+          <Text weight="semibold">Scripts</Text>
+          {read(reloading) || read(textBusy) ? <Spinner label="Refreshing" labelHidden /> : null}
         </Row>
         <Row gap="none">
           <RevealButton />
-          <IconButton icon="refresh" label="Обновить" tooltip="Обновить" variant="ghost" size="sm" onPress={refresh} />
+          <IconButton icon="refresh" label="Refresh" tooltip="Refresh" variant="ghost" size="sm" onPress={refresh} />
         </Row>
       </Row>
       <Body />

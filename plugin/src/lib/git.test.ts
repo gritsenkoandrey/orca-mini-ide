@@ -5,7 +5,7 @@ import { assert, test } from 'orca/testing'
 import { decodeChanges, encodeChanges, type Change } from './changes'
 import { parseConfig } from './config'
 import { locate, runFile } from './exec'
-import { classify, gitStatus, parsePorcelainZ, scriptChanges, toChanges } from './git'
+import { classify, gitStatus, lineMarks, nestedRepos, parsePorcelainZ, repoOf, scriptChanges, toChanges } from './git'
 
 test('parses porcelain -z, renames carry the old path after the new one', () => {
   const out = ' M a.cs\0R  new name.cs\0old name.cs\0?? Папка/новый.cs\0UU c.cs\0'
@@ -135,6 +135,67 @@ test('a folder outside any repository is not-repo', async () => {
   try {
     const result = await gitStatus(base)
     assert.equal(result.status, 'not-repo')
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('line marks of one file: changed, untracked, ignored, no commits yet, no repository', async () => {
+  if (!(await locate('git'))) return
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-marks-'))
+  try {
+    await git(base, 'init', '-q', '-b', 'main')
+    await write(base, 'Assets/A.cs', 'a\nb\n')
+    await git(base, 'add', '-A')
+    // Tracked but nothing committed: everything is new.
+    assert.deepEqual((await lineMarks(base, 'Assets/A.cs', 2)).added, [1, 2])
+    await git(base, 'commit', '-q', '-m', 'init')
+    assert.deepEqual(await lineMarks(base, 'Assets/A.cs', 2), { added: [], modified: [], deleted: [] })
+
+    await write(base, 'Assets/A.cs', 'top\na\nB\n')
+    assert.deepEqual(await lineMarks(base, 'Assets/A.cs', 3), { added: [1], modified: [3], deleted: [] })
+
+    await write(base, '.gitignore', 'Library/\n')
+    await write(base, 'Library/Cache.cs', 'x\n')
+    await write(base, 'Assets/Новый.cs', 'x\ny\n')
+    assert.deepEqual((await lineMarks(base, 'Assets/Новый.cs', 2)).added, [1, 2])
+    assert.deepEqual(await lineMarks(base, 'Library/Cache.cs', 1), { added: [], modified: [], deleted: [] })
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-marks-nogit-'))
+  try {
+    await write(outside, 'A.cs', 'x\n')
+    assert.deepEqual(await lineMarks(outside, 'A.cs', 1), { added: [], modified: [], deleted: [] })
+  } finally {
+    await fs.rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('a repository one folder down: changes, line marks and file paths from the opened folder', async () => {
+  if (!(await locate('git'))) return
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-nested-'))
+  const repo = path.join(base, 'game')
+  try {
+    await write(base, 'GDD.md', 'docs next to the Unity project\n')
+    await fs.mkdir(repo, { recursive: true })
+    await git(repo, 'init', '-q', '-b', 'main')
+    await write(repo, 'Assets/A.cs', 'a\nb\n')
+    await write(repo, 'Library/Cache.cs', 'x\n')
+    await git(repo, 'add', 'Assets')
+    await git(repo, 'commit', '-q', '-m', 'init')
+    await write(repo, 'Assets/A.cs', 'a\nB\n')
+    await write(repo, 'Assets/New.cs', 'n\n')
+
+    assert.deepEqual(await nestedRepos(base), ['game'])
+    assert.deepEqual(await repoOf(base, 'game/Assets/A.cs'), { cwd: repo, path: 'Assets/A.cs' })
+    assert.deepEqual(await repoOf(base, 'GDD.md'), { cwd: base, path: 'GDD.md' })
+    const result = await gitStatus(base)
+    assert.equal(result.status, 'ok')
+    if (result.status !== 'ok') return
+    const scripts = scriptChanges(result.changes, parseConfig({}))
+    assert.deepEqual(scripts.map((c) => `${c.kind} ${c.path}`).sort(), ['M game/Assets/A.cs', 'U game/Assets/New.cs'])
+    assert.deepEqual(await lineMarks(base, 'game/Assets/A.cs', 2), { added: [], modified: [2], deleted: [] })
   } finally {
     await fs.rm(base, { recursive: true, force: true })
   }

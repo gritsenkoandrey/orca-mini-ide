@@ -35,15 +35,15 @@ export function cliArgs(input: OpenAtInput): string[] {
 }
 
 function cliFailure(result: RunResult): string | null {
-  if (result.code === 'ENOENT') return 'orca CLI не найден в PATH'
-  if (result.code === 'ABORT_ERR') return 'отменено'
-  if (result.code !== 0) return (result.stderr.trim() || `код ${result.code}`).split('\n')[0].slice(0, 200)
+  if (result.code === 'ENOENT') return 'orca CLI not found on PATH'
+  if (result.code === 'ABORT_ERR') return 'cancelled'
+  if (result.code !== 0) return (result.stderr.trim() || `exit code ${result.code}`).split('\n')[0].slice(0, 200)
   try {
     const answer = JSON.parse(result.stdout) as { ok?: boolean; result?: { opened?: boolean }; error?: { message?: string } }
     if (answer.ok && answer.result?.opened) return null
-    return answer.error?.message?.slice(0, 200) ?? 'CLI не открыл файл'
+    return answer.error?.message?.slice(0, 200) ?? 'the CLI did not open the file'
   } catch {
-    return 'непонятный ответ CLI'
+    return 'unexpected CLI answer'
   }
 }
 

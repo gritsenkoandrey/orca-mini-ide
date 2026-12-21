@@ -5,10 +5,13 @@
   "scripts": {
     "typecheck": "tsc -p plugin",
     "test": "orca plugin test plugin",
-    "validate": "orca plugin validate plugin"
+    "validate": "orca plugin validate plugin",
+    "vendor": "node tools/build-vendor.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "esbuild": "^0.25.12",
+    "shiki": "^3.23.0",
     "typescript": "^5.9.3"
   }
 }

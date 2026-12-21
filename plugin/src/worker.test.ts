@@ -187,3 +187,183 @@ test('editor.active: this Orca cannot tell the active tab', async () => {
   assert.deepEqual(await worker.request('editor.active', { workspaceId: ID }), { supported: false, path: null })
   await worker.deactivate()
 })
+
+test('reader.locate finds a file by its text and hands over the line the panel asked for', async () => {
+  const { base, host } = await project()
+  main.setRunCliForTests(async () => ({ code: 0, stdout: JSON.stringify({ ok: true, result: { opened: true } }), stderr: '', ms: 1 }))
+  try {
+    await fs.writeFile(path.join(base, 'Assets', 'Enemy.cs'), 'class Enemy\r\n{\r\n}\r\n')
+    const worker = await mountWorker(main, { host })
+    const { fingerprint } = await import('./lib/fingerprint')
+    const found = await worker.request('reader.locate', fingerprint('class Enemy\n{\n}\n'))
+    assert.equal(found.location?.path, 'Assets/Enemy.cs')
+    assert.equal(found.reveal, null)
+
+    await worker.request('file.openAt', { workspaceId: ID, path: 'Assets/Скрипты/Player.cs', line: 1, column: 7 })
+    const opened = await worker.request('reader.locate', fingerprint('class Player {}'))
+    assert.equal(opened.location?.path, 'Assets/Скрипты/Player.cs')
+    assert.deepEqual(opened.reveal, { line: 1, column: 7 })
+    assert.equal((await worker.request('reader.locate', fingerprint('nothing like it'))).location, null)
+    await worker.deactivate()
+  } finally {
+    main.setRunCliForTests((args, options) => Promise.resolve({ code: 'ENOENT', stdout: '', stderr: String(args) + String(options), ms: 0 }))
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('reader.declarations finds types first, in the file of their name, then members', async () => {
+  const { base, host } = await project()
+  try {
+    await fs.writeFile(path.join(base, 'Assets', 'Health.cs'), 'public class Health\n{\n    public int Value;\n}\n')
+    await fs.writeFile(
+      path.join(base, 'Assets', 'Unit.cs'),
+      'class Unit\n{\n    // class Health is elsewhere\n    public Health Health { get; set; }\n    void Heal() { var Health = 1; }\n}\n'
+    )
+    const worker = await mountWorker(main, { host })
+    const answer = await worker.request('reader.declarations', { workspaceId: ID, name: 'Health' })
+    assert.deepEqual(
+      answer.declarations.map((d) => `${d.path}:${d.line}:${d.column} ${d.kind}`),
+      ['Assets/Health.cs:1:14 class', 'Assets/Unit.cs:4:19 property']
+    )
+    assert.equal(answer.declarations[1].preview, 'public Health Health { get; set; }')
+    let code = ''
+    await worker.request('reader.declarations', { workspaceId: ID, name: 'a.b' }).catch((e: { code: string }) => (code = e.code))
+    assert.equal(code, 'invalid_params')
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('reader.vision counts mentions across scripts; no Git, no authors; reader.usages lists them', async () => {
+  const { base, host } = await project()
+  try {
+    await fs.writeFile(path.join(base, 'Assets', 'Game.cs'), 'class Game\n{\n    void Run() { new Player(); Run(); }\n}\n')
+    const worker = await mountWorker(main, { host })
+    const vision = await worker.request('reader.vision', {
+      workspaceId: ID,
+      path: 'Assets/Game.cs',
+      members: [{ name: 'Game', from: 1, to: 4 }, { name: 'Run', from: 3, to: 3 }, { name: 'Player', from: 1, to: 1 }]
+    })
+    assert.deepEqual(vision.mentions, { Game: 1, Run: 2, Player: 2 })
+    // The temporary folder may sit inside some repository; blame of an untracked file fails either way.
+    assert.equal(vision.authors, null)
+    const usages = await worker.request('reader.usages', { workspaceId: ID, name: 'Player' })
+    assert.deepEqual(usages.matches.map((m) => `${m.path}:${m.line}`).sort(), ['Assets/Game.cs:3', 'Assets/Скрипты/Player.cs:1'])
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('a script written on disk refreshes the caches and tells the panels; others are ignored', async () => {
+  const { base, host } = await project()
+  try {
+    const worker = await mountWorker(main, { host })
+    await worker.request('workspace.resolve', { workspaceId: null })
+    const before = await worker.request('project.items', { workspaceId: ID })
+    assert.ok(!before.types.includes('Fresh'))
+    await new Promise((r) => setTimeout(r, 100))
+    await fs.mkdir(path.join(base, 'Library'), { recursive: true })
+    await fs.writeFile(path.join(base, 'Library', 'Cache.cs'), 'class Cached {}')
+    await fs.writeFile(path.join(base, 'Assets', 'notes.txt'), 'x')
+    await fs.writeFile(path.join(base, 'Assets', 'Fresh.cs'), 'class Fresh {}')
+    let changed: { payload?: unknown } | undefined
+    for (let i = 0; i < 40 && !changed; i++) {
+      await new Promise((r) => setTimeout(r, 100))
+      changed = worker.posts.find((p) => p.event === 'project.changed')
+    }
+    assert.ok(changed, 'no project.changed')
+    const payload = changed!.payload as { paths: string[]; structure: boolean }
+    assert.deepEqual(payload.paths, ['Assets/Fresh.cs'])
+    assert.equal(payload.structure, true)
+    const after = await worker.request('project.items', { workspaceId: ID })
+    assert.match(after.types, /^Fresh\tclass\tAssets\/Fresh\.cs\t1$/m)
+    assert.deepEqual((await worker.request('project.recent', { workspaceId: ID })).paths, [])
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('chat.launch starts a chat in the project; reader.hierarchy and reader.inheritors read base lists', async () => {
+  const { base, host } = await project()
+  const calls: string[][] = []
+  main.setRunCliForTests(async (args) => {
+    calls.push(args)
+    if (args[1] === 'installed') return { code: 0, stdout: JSON.stringify({ ok: true, result: { agents: [{ id: 'claude', name: 'Claude' }] } }), stderr: '', ms: 1 }
+    return { code: 0, stdout: JSON.stringify({ ok: true, result: {} }), stderr: '', ms: 1 }
+  })
+  try {
+    await fs.writeFile(path.join(base, 'Assets', 'IHit.cs'), 'public interface IHit\n{\n    void Hit();\n}\n')
+    await fs.writeFile(path.join(base, 'Assets', 'Wall.cs'), 'public class Wall : MonoBehaviour, IHit\n{\n    public void Hit() { }\n}\n')
+    const worker = await mountWorker(main, { host })
+    assert.deepEqual(await worker.request('chat.agents', {}), { agents: [{ id: 'claude', name: 'Claude', isDefault: false }] })
+    assert.deepEqual(await worker.request('chat.launch', { workspaceId: ID, agent: 'claude', prompt: 'look' }), { launched: true })
+    assert.deepEqual(calls[1], ['agent', 'launch', '--agent', 'claude', '--worktree', `path:${path.resolve(base)}`, '--surface', 'chat', '--prompt', 'look', '--focus', '--json'])
+    let code = ''
+    await worker.request('chat.launch', { workspaceId: ID, agent: '--evil x', prompt: 'look' }).catch((e: { code: string }) => (code = e.code))
+    assert.equal(code, 'invalid_params')
+
+    const { marks } = await worker.request('reader.hierarchy', { workspaceId: ID, path: 'Assets/Wall.cs' })
+    assert.deepEqual(marks.map((m) => `${m.line}:${m.up.map((t) => t.label)}`), ['1:IHit', '3:IHit.Hit'])
+    const { targets } = await worker.request('reader.inheritors', { workspaceId: ID, name: 'IHit' })
+    assert.deepEqual(targets.map((t) => `${t.label} ${t.path}:${t.line}`), ['Wall Assets/Wall.cs:1'])
+    await worker.deactivate()
+  } finally {
+    main.setRunCliForTests((args, options) => Promise.resolve({ code: 'ENOENT', stdout: '', stderr: String(args) + String(options), ms: 0 }))
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('search.replace rewrites matches in scripts only, keeping line endings', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-replace-'))
+  try {
+    await fs.mkdir(path.join(base, 'Assets'), { recursive: true })
+    await fs.writeFile(path.join(base, 'Assets', 'A.cs'), 'int speed;\r\nspeed = speedy;\r\n')
+    await fs.writeFile(path.join(base, 'Assets', 'B.cs'), 'nothing\n')
+    await fs.writeFile(path.join(base, 'Assets', 'Notes.txt'), 'speed\n')
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: ID, branch: 'main', displayName: 'game', terminals: [] },
+        'workspace.list': { workspaces: [row({ path: base })], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const r = await worker.request('search.replace', { workspaceId: ID, query: 'speed', caseSensitive: true, wholeWord: true, changedOnly: false, replacement: 'velocity' })
+    assert.deepEqual(r, { files: 1, matches: 2, failed: [] })
+    assert.equal(await fs.readFile(path.join(base, 'Assets', 'A.cs'), 'utf8'), 'int velocity;\r\nvelocity = speedy;\r\n')
+    assert.equal(await fs.readFile(path.join(base, 'Assets', 'Notes.txt'), 'utf8'), 'speed\n')
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('rename.apply renames code uses and the script with its .meta', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-rename-'))
+  try {
+    await fs.mkdir(path.join(base, 'Assets', 'Game'), { recursive: true })
+    await fs.writeFile(path.join(base, 'Assets', 'Game', 'Hero.cs'), 'public class Hero { } // Hero\n')
+    await fs.writeFile(path.join(base, 'Assets', 'Game', 'Hero.cs.meta'), 'guid: 1\n')
+    await fs.writeFile(path.join(base, 'Assets', 'Use.cs'), 'Hero h; string s = "Hero";\n')
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: ID, branch: 'main', displayName: 'game', terminals: [] },
+        'workspace.list': { workspaces: [row({ path: base })], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const preview = await worker.request('rename.preview', { workspaceId: ID, name: 'Hero' })
+    assert.equal(preview.total, 2)
+    assert.equal(preview.file, 'Assets/Game/Hero.cs')
+    const r = await worker.request('rename.apply', { workspaceId: ID, name: 'Hero', newName: 'Player', renameFile: true })
+    assert.deepEqual(r, { files: 2, matches: 2, renamed: 'Assets/Game/Player.cs', failed: [] })
+    assert.equal(await fs.readFile(path.join(base, 'Assets', 'Game', 'Player.cs'), 'utf8'), 'public class Player { } // Hero\n')
+    assert.equal(await fs.readFile(path.join(base, 'Assets', 'Game', 'Player.cs.meta'), 'utf8'), 'guid: 1\n')
+    assert.equal(await fs.readFile(path.join(base, 'Assets', 'Use.cs'), 'utf8'), 'Player h; string s = "Hero";\n')
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
