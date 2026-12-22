@@ -1,9 +1,8 @@
 {
   "manifestVersion": 2,
   "id": "mini-ide",
-  "publisher": "gritsenkoandrey",
   "name": "Mini IDE",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Scripts panel and code reader: project tree, changed files, code search, VS Code colors and sending code to a chat.",
   "engines": {
     "orca": ">=1.4.257"
