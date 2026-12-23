@@ -1,9 +1,10 @@
 // Autocomplete for the reader, without a compiler: words of the file, the project's types, Unity
 // messages with their parameters, common Unity API names and C# keywords. Pure, for tests.
 import { fuzzyScore } from './fuzzy'
+import type { Template } from './templates'
 
-export type CompletionKind = 'message' | 'type' | 'api' | 'word' | 'keyword'
-export type Completion = { label: string; kind: CompletionKind; detail?: string }
+export type CompletionKind = 'template' | 'message' | 'type' | 'api' | 'word' | 'keyword'
+export type Completion = { label: string; kind: CompletionKind; detail?: string; template?: Template }
 
 /** Unity messages and their parameters, for `void On…` completions with a body. */
 export const UNITY_SIGNATURES: Record<string, string> = {
@@ -91,14 +92,19 @@ export function wordsOf(lines: readonly string[], limit = 4000): string[] {
 /**
  * Completions for the word being typed. Words that start with it come first (exact case first),
  * then fuzzy matches (`gcic` → GetComponentInChildren). The word itself, as typed, is not offered.
- * After `void ` only Unity messages and words are offered.
+ * After `void ` only Unity messages and words are offered. `templates` are the code templates that
+ * fit here; one named like a keyword stands in for it, and comes first even when typed in full.
  */
-export function complete(prefix: string, sources: { words: readonly string[]; types: Iterable<string> }, afterVoid = false, limit = 30): Completion[] {
+export function complete(prefix: string, sources: { words: readonly string[]; types: Iterable<string>; templates?: readonly Template[] }, afterVoid = false, limit = 30): Completion[] {
   if (!prefix) return []
+  const lower = prefix.toLowerCase()
   const items = new Map<string, Completion>()
   const add = (label: string, kind: CompletionKind, detail?: string) => {
     if (label === prefix || items.has(label)) return
     items.set(label, { label, kind, detail })
+  }
+  for (const t of sources.templates ?? []) {
+    if (t.name.startsWith(lower)) items.set(t.name, { label: t.name, kind: 'template', detail: t.detail, template: t })
   }
   for (const [name, params] of Object.entries(UNITY_SIGNATURES)) add(name, 'message', `(${params})`)
   if (!afterVoid) {
@@ -107,7 +113,6 @@ export function complete(prefix: string, sources: { words: readonly string[]; ty
     for (const a of UNITY_API) add(a, 'api')
   }
   for (const w of sources.words) add(w, 'word')
-  const lower = prefix.toLowerCase()
   const scored: { item: Completion; score: number }[] = []
   for (const item of items.values()) {
     let score: number | null
@@ -115,6 +120,8 @@ export function complete(prefix: string, sources: { words: readonly string[]; ty
     else if (item.label.toLowerCase().startsWith(lower)) score = 2000
     else score = prefix.length >= 2 ? fuzzyScore(prefix, item.label) : null
     if (score === null) continue
+    // `pr` means `private` before `prop`; `fo` means the loop, and a full name means its template.
+    if (item.kind === 'template') score += item.label === prefix ? 2000 : KEYWORDS.includes(item.label) ? 1000 : -1
     if (afterVoid && item.kind === 'message') score += 5000
     scored.push({ item, score })
   }

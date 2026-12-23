@@ -176,12 +176,28 @@ function folderOf(path: string): string {
   return path.slice(0, Math.max(0, path.lastIndexOf('/')))
 }
 
-/** The letter, its meaning, and for a rename where it came from. */
+/** `+12 −3`, without a zero side; '' for no lines. */
+function lineCounts(added: number, removed: number): string {
+  return [added ? `+${added}` : '', removed ? `−${removed}` : ''].filter(Boolean).join(' ')
+}
+
+/** The letter, as in VS Code (the line under the tree spells them out), the changed lines, and for a rename where it came from. */
 export function describeChange(change: Change): string {
-  const base = `${change.kind} · ${KIND_TITLES[change.kind]}`
+  const lines = lineCounts(change.added ?? 0, change.removed ?? 0)
+  const base = `${change.kind === '!' ? '! conflict' : change.kind}${lines && ` ${lines}`}`
   if (change.kind !== 'R' || !change.oldPath) return base
   const from = folderOf(change.oldPath) === folderOf(change.path) ? baseName(change.oldPath) : change.oldPath
   return `${base} ← ${from}`
+}
+
+/** "11 changed: 7 modified, 4 untracked · +120 −8". */
+export function changeSummary(list: readonly Change[]): string {
+  const parts = (Object.keys(KIND_TITLES) as ChangeKind[])
+    .map((kind) => [list.filter((c) => c.kind === kind).length, KIND_TITLES[kind]] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, title]) => `${n} ${title}`)
+  const lines = lineCounts(list.reduce((n, c) => n + (c.added ?? 0), 0), list.reduce((n, c) => n + (c.removed ?? 0), 0))
+  return `${list.length} changed: ${parts.join(', ')}${lines && ` · ${lines}`}`
 }
 
 const decorate: Decorate = (path) => {
@@ -220,7 +236,7 @@ const selectedInView = derived(() => {
   return match ? fileKey(match.path) : key
 })
 
-const items = derived(() => toItems(read(index), read(openKeys), decorate, read(textActive) ? matchRows : undefined))
+const items = derived(() => toItems(read(index), read(openKeys), decorate, read(textActive) ? matchRows : undefined, read(showChanged) || read(searching)))
 
 /** The workspace id Orca last reported as focused; undefined until the first event. */
 let focusedId: string | null | undefined
@@ -731,53 +747,35 @@ function SearchBox() {
   const query = mode === 'name' ? read(nameQuery) : read(textQuery)
   const setQuery = mode === 'name' ? setNameQuery : setTextQuery
   return (
-    <Stack gap="xs">
-      <Row gap="xs" justify="between" align="center">
-        <Row gap="xs">
-          <Button size="sm" variant={mode === 'name' ? 'solid' : 'ghost'} icon="file" onPress={() => setSearchMode('name')}>
-            File name
-          </Button>
-          <Button size="sm" variant={mode === 'text' ? 'solid' : 'ghost'} icon="code" onPress={() => setSearchMode('text')}>
-            Text
-          </Button>
-        </Row>
+    <Row gap="xs" align="center">
+      <Box grow>
+        <Input
+          label={mode === 'name' ? 'Search by file name' : 'Search text in code'}
+          labelHidden
+          type="search"
+          placeholder={mode === 'name' ? 'File name or UI/Menu' : 'Text in code'}
+          value={query}
+          maxLength={200}
+          onChange={setQuery}
+          onSubmit={mode === 'text' ? () => void runTextSearch() : undefined}
+        />
+      </Box>
+      {query ? <IconButton icon="close" label="Clear search" variant="ghost" size="sm" onPress={() => setQuery('')} /> : null}
+      <Row gap="none">
         {mode === 'text' ? (
-          <Row gap="none">
-            <Button
-              size="sm"
-              variant={read(caseSensitive) ? 'solid' : 'ghost'}
-              tooltip="Match case"
-              onPress={() => toggleOption(caseSensitive)}
-            >
-              Aa
-            </Button>
-            <Button
-              size="sm"
-              variant={read(wholeWord) ? 'solid' : 'ghost'}
-              tooltip="Whole word"
-              onPress={() => toggleOption(wholeWord)}
-            >
-              W
-            </Button>
-          </Row>
+          <Button size="sm" variant={read(caseSensitive) ? 'solid' : 'ghost'} tooltip="Match case" onPress={() => toggleOption(caseSensitive)}>
+            Aa
+          </Button>
         ) : null}
+        {mode === 'text' ? (
+          <Button size="sm" variant={read(wholeWord) ? 'solid' : 'ghost'} tooltip="Whole word" onPress={() => toggleOption(wholeWord)}>
+            W
+          </Button>
+        ) : null}
+        <IconButton icon="file-text" label="Search file names" variant={mode === 'name' ? 'solid' : 'ghost'} size="sm" onPress={() => setSearchMode('name')} />
+        <IconButton icon="code" label="Search text in files" variant={mode === 'text' ? 'solid' : 'ghost'} size="sm" onPress={() => setSearchMode('text')} />
       </Row>
-      <Row gap="xs" align="center">
-        <Box grow>
-          <Input
-            label={mode === 'name' ? 'Search by file name' : 'Search text in code'}
-            labelHidden
-            type="search"
-            placeholder={mode === 'name' ? 'File name or UI/Menu' : 'Text, e.g. player.Stop()'}
-            value={query}
-            maxLength={200}
-            onChange={setQuery}
-            onSubmit={mode === 'text' ? () => void runTextSearch() : undefined}
-          />
-        </Box>
-        {query ? <IconButton icon="close" label="Clear search" variant="ghost" size="sm" onPress={() => setQuery('')} /> : null}
-      </Row>
-    </Stack>
+    </Row>
   )
 }
 
@@ -985,7 +983,9 @@ function TreeView() {
   const noun = `${changedMode ? 'changed ' : ''}${plural(count, 'script')}`
   const footer = query
     ? `Found ${shown} of ${count} ${noun}${read(autoOpen) ? '' : ' · narrow the query to expand folders'}`
-    : `${count} ${noun}`
+    : changedMode
+      ? changeSummary(read(changes))
+      : `${count} ${noun}`
   return (
     <Stack gap="sm">
       {notice ? (
@@ -1036,12 +1036,8 @@ function Body() {
       </Callout>
     )
   }
-  const ws = answer.workspace
   return (
     <Stack gap="sm">
-      <Text muted size="xs" truncate>
-        {ws.branch ? `${ws.name} · ${ws.branch}` : ws.name}
-      </Text>
       <UnityBar />
       <ViewTabs>
         {read(view) === 'errors' ? (
@@ -1063,12 +1059,25 @@ function Body() {
   )
 }
 
+/** The project and its branch, next to the title. */
+function ProjectName() {
+  const loaded = read(workspace)
+  if (loaded.state !== 'ready' || loaded.answer.status !== 'ok') return null
+  const ws = loaded.answer.workspace
+  return (
+    <Text muted size="xs" truncate>
+      {ws.branch ? `${ws.name} · ${ws.branch}` : ws.name}
+    </Text>
+  )
+}
+
 export default function Panel() {
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
         <Row gap="xs" align="center">
           <Text weight="semibold">Scripts</Text>
+          <ProjectName />
           {read(reloading) || read(textBusy) ? <Spinner label="Refreshing" labelHidden /> : null}
         </Row>
         <Row gap="none">

@@ -55,3 +55,63 @@ test('comment toggling, moving lines and marks that follow edits', async () => {
   assert.deepEqual(shiftMarks([1, 3, 5], ['a', 'b', 'c', 'd', 'e'], ['a', 'X', 'Y', 'b', 'c', 'd', 'e']), [1, 5, 7])
   assert.deepEqual(shiftMarks([1, 3, 5], ['a', 'b', 'c', 'd', 'e'], ['a', 'd', 'e']), [1, 3])
 })
+
+/** Types keys into a text where `|` is the caret; returns it the same way. */
+async function keys(text: string, typed: string): Promise<string> {
+  const { typeChar, inEmptyPair } = await import('./textedit')
+  const { codeOnly } = await import('../src/lib/csharp')
+  const at = text.slice(0, text.indexOf('|')).split('\n')
+  let lines = text.replace('|', '').split('\n')
+  let sel = caretAt(p(at.length, at[at.length - 1].length))
+  for (const ch of typed) {
+    const code = codeOnly(lines)
+    if (ch === '\n') {
+      const r = newline(lines, sel, '    ', code)
+      lines = r.lines
+      sel = caretAt(r.caret)
+    } else if (ch === '\b') {
+      const r = inEmptyPair(lines, sel, code) ? replace(lines, p(sel.head.line, sel.head.col - 1), p(sel.head.line, sel.head.col + 1), '') : deleteBackward(lines, sel)
+      lines = r.lines
+      sel = caretAt(r.caret)
+    } else ({ lines, sel } = typeChar(lines, sel, ch, { code }))
+  }
+  lines[sel.head.line - 1] = `${lines[sel.head.line - 1].slice(0, sel.head.col)}|${lines[sel.head.line - 1].slice(sel.head.col)}`
+  return lines.join('\n')
+}
+
+test('brackets and quotes come in pairs, and closing ones are stepped over', async () => {
+  assert.equal(await keys('|', 'Foo(a[0])'), 'Foo(a[0])|')
+  assert.equal(await keys('|', 'Foo("x", \'c\');'), 'Foo("x", \'c\');|')
+  assert.equal(await keys('|', '('), '(|)')
+  assert.equal(await keys('|', 'F("a (b") + "c"'), 'F("a (b") + "c"|')
+  assert.equal(await keys('|', '"a\\"b"'), '"a\\"b"|')
+  assert.equal(await keys('|', '""'), '""|')
+  assert.equal(await keys('F(|', ')'), 'F()|')
+  assert.equal(await keys('F(G(|)', ')'), 'F(G()|)')
+  assert.equal(await keys('|foo', '('), '(|foo')
+  assert.equal(await keys('// |', "don't (x \"q"), "// don't (x \"q|")
+  assert.equal(await keys('|', '// ("'), '// ("|')
+  assert.equal(await keys('F(|)', '\b'), 'F|')
+  assert.equal(await keys('F("|")', '\b'), 'F(|)')
+  assert.equal(await keys('F(x|)', '\b'), 'F(|)')
+})
+
+test('a selection is wrapped, or replaced inside a template', async () => {
+  const { typeChar } = await import('./textedit')
+  const sel = { anchor: p(1, 2), head: p(1, 3) }
+  assert.deepEqual(typeChar(['a b'], sel, '(', { code: ['a b'] }), { lines: ['a (b)'], sel: { anchor: p(1, 3), head: p(1, 4) } })
+  assert.deepEqual(typeChar(['a b'], sel, '"', { code: ['a b'], wrap: false }), { lines: ['a ""'], sel: caretAt(p(1, 3)) })
+  assert.deepEqual(typeChar(['a b'], sel, 'x', { code: ['a b'] }).lines, ['a x'])
+  assert.deepEqual(typeChar(['a '], caretAt(p(1, 2)), '(', { code: null }).lines, ['a ('])
+})
+
+test('a statement without braces is indented one step, then back', async () => {
+  assert.equal(await keys('    |', 'if (a)\nb();\nc'), '    if (a)\n        b();\n    c|')
+  assert.equal(await keys('|', 'for (;;)\nif (a)\nb();\nc'), 'for (;;)\n    if (a)\n        b();\nc|')
+  assert.equal(await keys('|', 'if (a)\n{\nb();'), 'if (a)\n{\n    b();|\n}')
+  assert.equal(await keys('|', 'if (a) {\nb();'), 'if (a) {\n    b();|\n}')
+  assert.equal(await keys('|', 'else\nb();\n'), 'else\n    b();\n|')
+  assert.equal(await keys('|', 'if (a) b();\nc'), 'if (a) b();\nc|')
+  assert.equal(await keys('|', 'Foo(a)\nc'), 'Foo(a)\nc|')
+  assert.equal(await keys('if (a)|\n{\n}', '\n'), 'if (a)\n    |\n{\n}')
+})

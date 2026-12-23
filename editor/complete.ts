@@ -1,6 +1,7 @@
 // The autocomplete popup at the caret: opens while a word is typed (or on Ctrl+Space), ↑/↓ pick,
 // Enter or Tab accepts, Esc closes. Candidates come from src/lib/completion.ts.
 import { complete, type Completion } from '../src/lib/completion'
+import type { Template } from '../src/lib/templates'
 import { svg, type IconName } from './icons'
 
 export const COMPLETE_CSS = `
@@ -11,12 +12,12 @@ export const COMPLETE_CSS = `
   .cmp div { display: flex; align-items: center; gap: 6px; padding: 1px 6px; border-radius: 4px; white-space: nowrap; cursor: pointer; }
   .cmp div.on { background: var(--reader-sel); }
   .cmp .k { width: 14px; display: inline-flex; color: var(--reader-muted); flex: none; }
-  .cmp .k.message { color: #4ec9b0; } .cmp .k.type { color: #c191ff; } .cmp .k.api { color: #dcdcaa; } .cmp .k.word { color: #9cdcfe; }
+  .cmp .k.template { color: #e0a23c; } .cmp .k.message { color: #4ec9b0; } .cmp .k.type { color: #c191ff; } .cmp .k.api { color: #dcdcaa; } .cmp .k.word { color: #9cdcfe; }
   .cmp b { color: var(--reader-accent); font-weight: 600; }
   .cmp .d { color: var(--reader-muted); margin-left: auto; padding-left: 12px; font-size: .9em; }
 `
 
-const KIND_ICON: Record<Completion['kind'], IconName> = { message: 'zap', type: 'cube', api: 'dot', word: 'refs', keyword: 'structure' }
+const KIND_ICON: Record<Completion['kind'], IconName> = { template: 'edit', message: 'zap', type: 'cube', api: 'dot', word: 'refs', keyword: 'structure' }
 
 export type CompleteContext = {
   /** The caret in window coordinates. */
@@ -25,6 +26,8 @@ export type CompleteContext = {
   prefix(): { word: string; afterVoid: boolean } | null
   words(): readonly string[]
   types(): Iterable<string>
+  /** The code templates that fit where the word starts. */
+  templates(word: string): readonly Template[]
   accept(item: Completion, prefix: string): void
 }
 
@@ -78,7 +81,7 @@ export function installComplete(ctx: CompleteContext): { update(force?: boolean)
       return
     }
     current = p.word
-    items = complete(p.word, { words: ctx.words(), types: ctx.types() }, p.afterVoid)
+    items = complete(p.word, { words: ctx.words(), types: ctx.types(), templates: ctx.templates(p.word) }, p.afterVoid)
     if (!items.length) {
       close()
       return

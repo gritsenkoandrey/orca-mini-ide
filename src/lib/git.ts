@@ -4,7 +4,7 @@ import { NO_MARKS, allAdded, parseUnifiedZero, type LineMarks } from './diff'
 import type { Change, ChangeKind } from './changes'
 import { isExcludedDir, isScript, type MiniIdeConfig } from './config'
 import { run, type RunResult } from './exec'
-import { readdir } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import * as nodePath from 'node:path'
 
 /** A raw porcelain v1 entry: XY, the path and, for renames and copies, the source path. */
@@ -169,6 +169,69 @@ async function statusIn(root: string, signal?: AbortSignal): Promise<GitStatus> 
   )
   if (status.code !== 0) return { status: 'error', message: failure(status) }
   return { status: 'ok', changes: toChanges(parsePorcelainZ(status.stdout), prefix.stdout.trim()), ms: prefix.ms + status.ms }
+}
+
+/** Parses `git diff --numstat -z`: counts by path, for a rename by its new path. Binary files are left out. */
+export function parseNumstatZ(output: string): Map<string, { added: number; removed: number }> {
+  const counts = new Map<string, { added: number; removed: number }>()
+  const parts = output.split('\0')
+  for (let i = 0; i < parts.length; i++) {
+    const m = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(parts[i])
+    if (!m) continue
+    // A rename: an empty path here, then the old and the new one.
+    const path = m[3] || parts[(i += 2)]
+    if (path && m[1] !== '-') counts.set(path, { added: Number(m[1]), removed: Number(m[2]) })
+  }
+  return counts
+}
+
+/** Above this many changed scripts the counts are left out: too slow, and nobody reads them. */
+const COUNT_LIMIT = 300
+const COUNT_BYTES = 2 * 1024 * 1024
+
+async function linesOf(file: string): Promise<number | null> {
+  try {
+    if ((await stat(file)).size > COUNT_BYTES) return null
+    const text = await readFile(file, 'utf8')
+    if (text.includes('\0')) return null
+    return text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+  } catch {
+    return null
+  }
+}
+
+/** The same changes with the lines added and removed since the last commit. Read-only; never rejects. */
+export async function withLineCounts(root: string, changes: readonly Change[], signal?: AbortSignal): Promise<Change[]> {
+  if (!changes.length || changes.length > COUNT_LIMIT) return [...changes]
+  const byRepo = new Map<string, { change: Change; path: string }[]>()
+  for (const change of changes) {
+    const { cwd, path } = await repoOf(root, change.path)
+    byRepo.set(cwd, [...(byRepo.get(cwd) ?? []), { change, path }])
+  }
+  const counted = new Map<Change, { added: number; removed: number }>()
+  for (const [cwd, list] of byRepo) {
+    const paths = list.filter((e) => e.change.kind !== 'U').flatMap((e) => (e.change.oldPath ? [e.path, e.change.oldPath.slice(e.change.path.length - e.path.length)] : [e.path]))
+    // Windows takes about 32,000 characters of arguments.
+    const fits = paths.reduce((n, p) => n + p.length + 3, 0) < 24_000
+    if (paths.length && fits) {
+      const diff = await run(
+        'git',
+        ['--no-optional-locks', '--literal-pathspecs', 'diff', '--numstat', '-z', '-M', '--relative', '--no-ext-diff', '--no-textconv', 'HEAD', '--', ...paths],
+        { cwd, signal, timeoutMs: 10_000 }
+      )
+      const counts = diff.code === 0 ? parseNumstatZ(diff.stdout) : null
+      for (const e of list) {
+        const n = counts?.get(e.path)
+        if (n) counted.set(e.change, n)
+      }
+    }
+    for (const e of list) {
+      if (e.change.kind !== 'U' || signal?.aborted) continue
+      const added = await linesOf(nodePath.join(cwd, e.path))
+      if (added !== null) counted.set(e.change, { added, removed: 0 })
+    }
+  }
+  return changes.map((c) => ({ ...c, ...counted.get(c) }))
 }
 
 /**

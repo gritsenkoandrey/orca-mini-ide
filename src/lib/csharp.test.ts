@@ -135,7 +135,7 @@ test('fold ranges: usings, namespace, type, region, method, docs; one-liners do 
 test('signature and doc of a declaration', () => {
   assert.equal(signatureAt(foldSource, 18), 'public void Move(int step)')
   assert.equal(signatureAt(foldSource, 16), 'public int Speed')
-  assert.equal(signatureAt(['public static T Get<T>(', '    int id,', '    bool x) where T : class', '{'], 1), 'public static T Get<T>( int id, bool x) where T : class')
+  assert.equal(signatureAt(['public static T Get<T>(', '    int id,', '    bool x) where T : class', '{'], 1), 'public static T Get<T>(int id, bool x) where T : class')
   assert.equal(docAbove(foldSource, 10), 'Moves the Player.')
   assert.equal(docAbove(foldSource, 18), '')
 })
@@ -145,4 +145,15 @@ test('brace and indent folds for other languages', async () => {
   assert.deepEqual(braceFolds(['{', '  "a": [', '    1,', '    2', '  ]', '}']).map((f) => `${f.start}-${f.end}`), ['1-6', '2-5'])
   assert.deepEqual(braceFolds(['{ }']), [])
   assert.deepEqual(indentFolds(['a:', '  b: 1', '  c:', '    - x', '    - y', 'd: 2']).map((f) => `${f.start}-${f.end}`), ['1-5', '3-5'])
+})
+
+test('parameters on their own lines belong to the method, wherever its bracket is', () => {
+  for (const head of [['    private void Play', '    ('], ['    private void Play(', '']]) {
+    const lines = ['public class A : B', '{', ...head, '        float tabTo,', '        TabData next = null,', '        Action callback = null', '    )', '    {', '        Kill();', '    }', '', '    private int count;', '}']
+    assert.deepEqual(outline(lines).map((s) => `${s.kind} ${s.name}`), ['class A', 'method Play', 'field count'])
+    assert.ok(foldRanges(lines).some((f) => f.start === 3 && f.end === 11 && f.kind === 'member'))
+    assert.equal(signatureAt(lines, 3), 'private void Play(float tabTo, TabData next = null, Action callback = null)')
+  }
+  const unfinished = ['class A', '{', '    void M(', '    {', '    }', '    int b;', '}']
+  assert.deepEqual(outline(unfinished).map((s) => s.name), ['A', 'M', 'b'])
 })

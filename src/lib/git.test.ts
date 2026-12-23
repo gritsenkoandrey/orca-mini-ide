@@ -5,7 +5,7 @@ import { assert, test } from 'orca/testing'
 import { decodeChanges, encodeChanges, type Change } from './changes'
 import { parseConfig } from './config'
 import { locate, runFile } from './exec'
-import { classify, gitStatus, lineMarks, nestedRepos, parsePorcelainZ, repoOf, scriptChanges, toChanges } from './git'
+import { classify, gitStatus, lineMarks, nestedRepos, parseNumstatZ, parsePorcelainZ, repoOf, scriptChanges, toChanges, withLineCounts } from './git'
 
 test('parses porcelain -z, renames carry the old path after the new one', () => {
   const out = ' M a.cs\0R  new name.cs\0old name.cs\0?? Папка/новый.cs\0UU c.cs\0'
@@ -53,10 +53,15 @@ test('only scripts outside excluded folders; a rename counts if either side is a
 test('changes survive the trip to the panel', () => {
   const changes: Change[] = [
     { path: 'Assets/Скрипты/Меню игры.cs', kind: 'R', deleted: false, oldPath: 'Assets/Old.cs' },
-    { path: 'Assets/Gone.cs', kind: 'D', deleted: true }
+    { path: 'Assets/Gone.cs', kind: 'D', deleted: true, added: 0, removed: 4 }
   ]
   assert.deepEqual(decodeChanges(encodeChanges(changes)), changes)
   assert.deepEqual(decodeChanges(''), [])
+})
+
+test('numstat -z: plain, renamed and binary files', () => {
+  const counts = parseNumstatZ('3\t1\tЯ a.cs\0-\t-\tb.png\x000\t2\t\0old.cs\0new.cs\x005\t0\tc.cs\0')
+  assert.deepEqual([...counts], [['Я a.cs', { added: 3, removed: 1 }], ['new.cs', { added: 0, removed: 2 }], ['c.cs', { added: 5, removed: 0 }]])
 })
 
 async function git(cwd: string, ...args: string[]): Promise<void> {
@@ -116,6 +121,14 @@ test('a real repository: every kind of change, in a project inside the repositor
     assert.equal(byPath['Assets/Renamed.cs'].kind, 'R')
     assert.equal(byPath['Assets/Renamed.cs'].oldPath, 'Assets/Old.cs')
     assert.equal(byPath['Assets/Новая папка/Новый скрипт.cs'].kind, 'U')
+    const counted = Object.fromEntries((await withLineCounts(project, scripts)).map((c) => [c.path, [c.added, c.removed]]))
+    assert.deepEqual(counted, {
+      'Assets/Gone.cs': [0, 1],
+      'Assets/Player.cs': [1, 1],
+      'Assets/Renamed.cs': [0, 0],
+      'Assets/UI/Player.cs': [1, 1],
+      'Assets/Новая папка/Новый скрипт.cs': [1, 0]
+    })
     // The scene counts as a change, the README outside the project does not.
     assert.equal(result.changes.length, 6)
 
@@ -195,6 +208,7 @@ test('a repository one folder down: changes, line marks and file paths from the 
     if (result.status !== 'ok') return
     const scripts = scriptChanges(result.changes, parseConfig({}))
     assert.deepEqual(scripts.map((c) => `${c.kind} ${c.path}`).sort(), ['M game/Assets/A.cs', 'U game/Assets/New.cs'])
+    assert.deepEqual((await withLineCounts(base, scripts)).map((c) => `${c.path} +${c.added} -${c.removed}`).sort(), ['game/Assets/A.cs +1 -1', 'game/Assets/New.cs +1 -0'])
     assert.deepEqual(await lineMarks(base, 'game/Assets/A.cs', 2), { added: [], modified: [2], deleted: [] })
   } finally {
     await fs.rm(base, { recursive: true, force: true })

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "mini-ide",
   "name": "Mini IDE",
-  "version": "1.0.1",
-  "description": "Scripts panel and code reader: project tree, changed files, code search, VS Code colors and sending code to a chat.",
+  "version": "1.1.0",
+  "description": "A small IDE for Unity C# inside Orca: a project tree with search, Git and changed files, and a Rider-style editor with code navigation, autocomplete, code templates and rename. Shows Unity compile errors in the code, runs Play / Stop / Recompile, and sends code to an agent chat.",
   "engines": {
     "orca": ">=1.4.257"
   },

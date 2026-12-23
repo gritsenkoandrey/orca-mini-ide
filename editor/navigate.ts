@@ -475,6 +475,9 @@ export function installNavigation(ctx: ReaderContext): Navigation {
 
   const picker = document.createElement('div')
   picker.className = 'picker'
+  // Takes the focus itself when its field is hidden (a short list).
+  picker.tabIndex = -1
+  picker.style.outline = 'none'
   picker.innerHTML = `<div class="title"></div><input spellcheck="false"><ul></ul><div class="foot"><kbd>↑</kbd><kbd>↓</kbd> navigate <kbd>Enter</kbd> open <kbd>Esc</kbd> close</div>`
   document.body.append(picker)
   const pickerTitle = picker.querySelector('.title') as HTMLElement
@@ -580,10 +583,11 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     pickerInput.style.display = filterable ? '' : 'none'
     picker.classList.add('open')
     drawPicker()
-    pickerInput.focus()
+    ;(filterable ? pickerInput : picker).focus({ preventScroll: true })
   }
 
   function closePicker(): void {
+    if (!picker.classList.contains('open')) return
     picker.classList.remove('open')
     ctx.scrollBox.focus({ preventScroll: true })
   }
@@ -598,21 +602,33 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     pickerActive = 0
     drawPicker()
   })
-  pickerInput.addEventListener('keydown', (e) => {
+  function pickerKey(e: KeyboardEvent): boolean {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault()
       const n = pickerVisible.length
       if (n) pickerActive = (pickerActive + (e.key === 'ArrowDown' ? 1 : n - 1)) % n
       drawPicker()
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter') choose(pickerActive)
+    else if (e.key === 'Escape') closePicker()
+    else return false
+    return true
+  }
+  // On the page, before everything else: an open list has these keys wherever the focus went.
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (!picker.classList.contains('open')) return
+      const at = e.target as HTMLElement
+      if (!picker.contains(at) && at.closest?.('input, textarea, select')) return
+      if (!pickerKey(e)) return
       e.preventDefault()
-      choose(pickerActive)
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      closePicker()
-    }
+      e.stopPropagation()
+    },
+    true
+  )
+  document.addEventListener('mousedown', (e) => {
+    if (!picker.contains(e.target as Node)) closePicker()
   })
-  pickerInput.addEventListener('blur', () => setTimeout(() => !picker.contains(document.activeElement) && closePicker(), 100))
+  picker.addEventListener('focusout', () => setTimeout(() => !picker.contains(document.activeElement) && closePicker(), 100))
 
   function jumpLocal(line: number): void {
     if (caret) back.push(caret.line)

@@ -113,17 +113,142 @@ export function deleteForward(lines: readonly string[], s: Sel, word = false): E
 }
 
 /**
- * Enter: a new line with the current indent, one step deeper after an opening bracket. Between
- * `{` and `}` the closing bracket goes one line further down.
+ * True when column `col` is inside a comment or a string. `code` is the line with those blanked
+ * (codeOnly keeps the quotes of closed strings).
  */
-export function newline(lines: readonly string[], s: Sel, unit = '    '): Edited {
+export function insideText(line: string, code: string, col: number): boolean {
+  const seen = code.slice(0, col)
+  if (line.slice(seen.trimEnd().length, col).trim()) return true
+  // Also when the character before the caret is blanked, or a string is open: `"|"`.
+  if (col > 0 && line[col - 1] !== code[col - 1]) return true
+  return (seen.match(/"/g)?.length ?? 0) % 2 === 1 || (seen.match(/'/g)?.length ?? 0) % 2 === 1
+}
+
+const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'" }
+const count = (s: string, c: string) => s.split(c).length - 1
+
+/** A line's closing brackets of one kind all have their opening ones, and none is missing. */
+const balanced = (code: string, open: string) => count(code, open) === count(code, CLOSER[open])
+
+/** `if (…)`, `for (…)`, `else` and the like, with the body still to come on the next line. */
+export function headsStatement(code: string): boolean {
+  const text = code.trim()
+  if (/^(\}\s*)?else$/.test(text) || text === 'do') return true
+  if (!/^(\}\s*else\s+|else\s+)?(if|for|foreach|while|using|lock|fixed)\s*\(.*\)$/.test(text) || !balanced(text, '(')) return false
+  // `if (a) Foo()` ends with a bracket too: the first one must close at the very end.
+  let depth = 0
+  for (let i = text.indexOf('('); i < text.length; i++) {
+    if (text[i] === '(') depth++
+    else if (text[i] === ')' && --depth === 0) return i === text.length - 1
+  }
+  return false
+}
+
+const leadOf = (s: string) => /^[ \t]*/.exec(s)![0]
+
+/** The number of the last non-blank line before `line` (1-based), or 0. */
+function lineAbove(code: readonly string[], line: number): number {
+  let n = line - 1
+  while (n > 0 && !code[n - 1].trim()) n--
+  return n
+}
+
+/** The indent of the outermost brace-less `if`, `for`… whose body is `line`, or null. */
+function headIndent(code: readonly string[], line: number): string | null {
+  let found: string | null = null
+  let lead = leadOf(code[line - 1])
+  for (let n = lineAbove(code, line); n > 0 && headsStatement(code[n - 1]) && leadOf(code[n - 1]).length < lead.length; n = lineAbove(code, n)) {
+    found = lead = leadOf(code[n - 1])
+  }
+  return found
+}
+
+/**
+ * A typed character with an editor's help: `(` brings its `)`, a typed `)` steps over the one
+ * already there, brackets and quotes go around a selection (`wrap`), `}` on a blank line goes one
+ * step back and `{` under an `if (…)` lines up with it. `code` is the text with comments and
+ * strings blanked, or null for a language without that help; `quotes` are the ones that pair up.
+ */
+export function typeChar(
+  lines: readonly string[],
+  s: Sel,
+  ch: string,
+  options: { code: readonly string[] | null; unit?: string; quotes?: string; wrap?: boolean }
+): { lines: string[]; sel: Sel; moved?: boolean } {
+  const { code, unit = '    ', quotes = '"\'', wrap = true } = options
+  const plain = (text: string, back = 0) => {
+    const r = replace(lines, s.anchor, s.head, text)
+    return { lines: r.lines, sel: caretAt({ line: r.caret.line, col: r.caret.col - back }) }
+  }
+  const quote = ch === '"' || ch === "'"
+  const opens = '([{'.includes(ch) || (quote && quotes.includes(ch))
+  if (!isEmpty(s)) {
+    if (!code || !opens) return plain(ch)
+    if (!wrap) return plain(ch + CLOSER[ch], 1)
+    const [a, b] = ordered(s)
+    const r = replace(lines, a, b, ch + textOf(lines, s) + CLOSER[ch])
+    const shift = (p: Point) => ({ line: p.line, col: p.line === a.line ? p.col + 1 : p.col })
+    return { lines: r.lines, sel: { anchor: shift(s.anchor), head: shift(s.head) } }
+  }
+  const p = s.head
+  const text = lines[p.line - 1] ?? ''
+  const blankBefore = /^[ \t]*$/.test(text.slice(0, p.col))
+  if (ch === '}' && p.col >= unit.length && blankBefore) {
+    const r = replace(lines, { line: p.line, col: p.col - unit.length }, p, '}')
+    return { lines: r.lines, sel: caretAt(r.caret) }
+  }
+  if (!code) return plain(ch)
+  const mask = code[p.line - 1] ?? ''
+  const next = text[p.col]
+  const inside = insideText(text, mask, p.col)
+  if (next === ch) {
+    const over = quote ? quotes.includes(ch) && inside && mask[p.col] === ch && text[p.col - 1] !== '\\' : !inside && ')]}'.includes(ch) && balanced(mask, '([{'[')]}'.indexOf(ch)])
+    if (over) return { lines: [...lines], sel: caretAt({ line: p.line, col: p.col + 1 }), moved: true }
+  }
+  if (!opens || inside) return plain(ch)
+  // Before a word the person is wrapping it by hand; after one, a quote is an apostrophe.
+  const room = next === undefined || /[\s)\]};,]/.test(next)
+  if (!room || (quote && /[\p{L}\p{N}_"']/u.test(text[p.col - 1] ?? ''))) return plain(ch)
+  if (ch === '{' && blankBefore && !text.slice(p.col).trim()) {
+    const above = lineAbove(code, p.line)
+    if (above && headsStatement(code[above - 1]) && leadOf(lines[above - 1]).length < p.col) {
+      const lead = leadOf(lines[above - 1])
+      const r = replace(lines, { line: p.line, col: 0 }, { line: p.line, col: text.length }, `${lead}{}`)
+      return { lines: r.lines, sel: caretAt({ line: p.line, col: lead.length + 1 }) }
+    }
+  }
+  return plain(ch + CLOSER[ch], 1)
+}
+
+/** The caret is in an empty pair, `(|)`: one Backspace takes both halves. */
+export function inEmptyPair(lines: readonly string[], s: Sel, code: readonly string[]): boolean {
+  if (!isEmpty(s) || !s.head.col) return false
+  const text = lines[s.head.line - 1] ?? ''
+  const mask = code[s.head.line - 1] ?? ''
+  const open = text[s.head.col - 1]
+  if (!(open in CLOSER) || text[s.head.col] !== CLOSER[open] || mask[s.head.col - 1] !== open || mask[s.head.col] !== CLOSER[open]) return false
+  return open === '"' || open === "'" ? insideText(text, mask, s.head.col) : balanced(mask, open)
+}
+
+/**
+ * Enter: a new line with the current indent, one step deeper after an opening bracket. Between
+ * `{` and `}` the closing bracket goes one line further down. With `code` (the text with comments
+ * and strings blanked) the line after `if (…)` goes one step deeper, and the one after its single
+ * statement comes back.
+ */
+export function newline(lines: readonly string[], s: Sel, unit = '    ', code: readonly string[] | null = null): Edited {
   const [a] = ordered(s)
   const text = lines[a.line - 1] ?? ''
   const lead = /^[ \t]*/.exec(text)![0]
   const beforeCaret = text.slice(0, a.col)
   const afterCaret = isEmpty(s) ? text.slice(a.col) : ''
   const opens = /[{([]\s*$/.test(beforeCaret)
-  const indent = lead.slice(0, Math.min(lead.length, a.col)) + (opens ? unit : '')
+  let indent = lead.slice(0, Math.min(lead.length, a.col)) + (opens ? unit : '')
+  if (code && !opens && a.col >= lead.length) {
+    const mask = (code[a.line - 1] ?? '').slice(0, a.col)
+    if (headsStatement(mask) && !/^\s*\{/.test(afterCaret)) indent = lead + unit
+    else if (/;\s*$/.test(mask) && !afterCaret.trim()) indent = headIndent(code, a.line) ?? indent
+  }
   if (opens && /^\s*[})\]]/.test(afterCaret)) {
     const r = replace(lines, s.anchor, s.head, `\n${indent}\n${lead}`)
     return { lines: r.lines, caret: { line: r.caret.line - 1, col: indent.length } }

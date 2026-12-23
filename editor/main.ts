@@ -11,6 +11,9 @@ import { installUnityBar, UNITY_BAR_CSS } from './unitybar'
 import { installRename, RENAME_CSS } from './rename'
 import { installComplete, COMPLETE_CSS } from './complete'
 import { insertionOf, wordsOf } from '../src/lib/completion'
+import { codeOnly } from '../src/lib/csharp'
+import { expandTemplate, loopVariable, shiftRanges, templatesAt, type Range as TextRange } from '../src/lib/templates'
+import { KEYWORD_SAMPLE, keywordStyles, pullParens, putParensBack, repairKeywords, type KeywordStyles } from './keywords'
 import { kindOf, type TypeKind } from '../src/lib/typekinds'
 import { dedent, pick, type Picked, type Point } from './selection'
 import * as te from './textedit'
@@ -19,7 +22,7 @@ import { ALL_THEMES, THEME_CHOICES, themeFor, tokenColor } from './themes'
 import { fileIcon, iconEl, svg, symbolIcon } from './icons'
 import { LANGUAGES, languageOfPath, sniffLanguage, type Language } from '../src/lib/languages'
 import * as shiki from './vendor/shiki.js'
-import { createHighlighterCore, createJavaScriptRegexEngine, langCsharp, type HighlighterCore } from './vendor/shiki.js'
+import { createHighlighterCore, createJavaScriptRegexEngine, langCsharp, type HighlighterCore, type ThemedToken } from './vendor/shiki.js'
 
 /** Grammars by Shiki id, loaded when a file of that language first opens. */
 const GRAMMARS: Record<string, unknown> = {
@@ -409,6 +412,20 @@ function restoreAnchor(anchor: { line: number; offset: number } | null, left: nu
   else scrollBox.scrollTo(left, top)
 }
 
+const keywordCache = new Map<string, KeywordStyles>()
+
+/** Tokens of a text. C# gets help with unfinished code and brackets on their own line (see keywords.ts). */
+function tokensOf(source: string, lang: string, theme: string): ThemedToken[][] {
+  if (lang !== 'csharp') return highlighter!.codeToTokens(source, { lang, theme }).tokens
+  const lines = source.split('\n')
+  const code = codeOnly(lines)
+  const pulled = pullParens(lines, code)
+  const tokens = putParensBack(highlighter!.codeToTokens(pulled.lines.join('\n'), { lang, theme }).tokens, pulled.moved, lines)
+  let styles = keywordCache.get(theme)
+  if (!styles) keywordCache.set(theme, (styles = keywordStyles(highlighter!.codeToTokens(KEYWORD_SAMPLE, { lang, theme }).tokens)))
+  return tokens.map((line, i) => repairKeywords(line, code[i] ?? '', styles))
+}
+
 async function render(keepScroll: boolean): Promise<void> {
   const token = ++state.renderToken
   const top = scrollBox.scrollTop
@@ -434,7 +451,7 @@ async function render(keepScroll: boolean): Promise<void> {
   const theme = themeFor(state.themeChoice, state.scheme)
   let tokens
   try {
-    tokens = highlighter!.codeToTokens(state.lines.join('\n'), { lang, theme }).tokens
+    tokens = tokensOf(state.lines.join('\n'), lang, theme)
   } catch (error) {
     console.warn('highlight failed', error)
     return
@@ -802,7 +819,7 @@ function colorize(source: string, langId = state.language.id): DocumentFragment 
   const look = highlighter.getTheme(theme)
   const kind = (name: string) => (langId === 'csharp' ? kindOf(name, projectTypes) : null)
   try {
-    const { tokens } = highlighter.codeToTokens(source, { lang: langId, theme })
+    const tokens = tokensOf(source, langId, theme)
     tokens.forEach((line, i) => {
       if (i) out.append('\n')
       for (const t of line) {
@@ -1200,6 +1217,7 @@ function commit(lines: string[], next: Sel, kind: string): void {
 
 function setLines(lines: string[], next: Sel): void {
   const old = state.lines
+  followFill(old, lines)
   if (bookmarks.length && lines.length !== old.length) {
     bookmarks = te.shiftMarks(bookmarks, old, lines)
     void saveBookmarks()
@@ -1449,6 +1467,7 @@ function undo(redo: boolean): void {
   if (!editable()) return
   to.push({ lines: state.lines, sel })
   lastEdit = { kind: '', at: 0, line: 0 }
+  fill = null
   setLines(snap.lines, snap.sel)
 }
 
@@ -1466,18 +1485,23 @@ const indentUnitOf = () => te.indentOf(state.lines)
 
 function typeText(text: string, kind = 'type'): void {
   if (!editable()) return
-  let { lines, caret } = te.replace(state.lines, sel.anchor, sel.head, text)
-  // A closing brace typed on a blank line goes one indent step back.
-  if (text === '}' && te.isEmpty(sel)) {
-    const line = state.lines[sel.head.line - 1]
-    const unit = indentUnitOf()
-    if (/^[ \t]+$/.test(line.slice(0, sel.head.col)) && line.slice(0, sel.head.col).length >= unit.length) {
-      const r = te.replace(state.lines, { line: sel.head.line, col: sel.head.col - unit.length }, sel.head, '}')
-      lines = r.lines
-      caret = r.caret
-    }
-  }
+  const { lines, caret } = te.replace(state.lines, sel.anchor, sel.head, text)
   commit(lines, te.caretAt(caret), kind)
+}
+
+/** The text with comments and strings blanked, for help with brackets and indents; null in prose and markup. */
+const maskOf = () => (state.language.cLike ? codeOnly(state.lines) : null)
+
+/** One typed character: brackets and quotes come in pairs (see textedit.ts). */
+function typeKey(ch: string): void {
+  if (!editable()) return
+  // A lone ' is a lifetime in Rust and nothing in Swift and JSON.
+  const quotes = ['rust', 'swift', 'json', 'jsonc'].includes(state.language.id) ? '"' : '"\''
+  const code = '()[]{}"\''.includes(ch) ? maskOf() : null
+  // In a template the selected part is there to be replaced, not wrapped.
+  const r = te.typeChar(state.lines, sel, ch, { code, unit: indentUnitOf(), quotes, wrap: !fill })
+  if (r.moved) moveTo(r.sel.head, false)
+  else commit(r.lines, r.sel, 'type')
 }
 
 function clipboardText(): string {
@@ -1485,7 +1509,58 @@ function clipboardText(): string {
   return `${state.lines[sel.head.line - 1] ?? ''}\n`
 }
 
+// ------------------------------------------------ filling in a template
+//
+// After a template is inserted, Tab (or Enter) goes from part to part; the parts move with the
+// typing. It ends at the last part, on Esc, on undo, or once the caret has left the template.
+
+/** The whole template, the part being filled and the ones to come, as offsets in the text. */
+let fill: { all: TextRange; now: TextRange; next: TextRange[] } | null = null
+
+function offsetOf(p: Point): number {
+  let at = p.col
+  for (let n = 1; n < p.line; n++) at += state.lines[n - 1].length + 1
+  return at
+}
+
+function pointAt(offset: number): Point {
+  let line = 1
+  while (line < state.lines.length && offset > state.lines[line - 1].length) offset -= state.lines[line++ - 1].length + 1
+  return { line, col: offset }
+}
+
+function followFill(before: readonly string[], after: readonly string[]): void {
+  if (!fill) return
+  const [all, now, ...next] = shiftRanges([fill.all, fill.now, ...fill.next], before.join('\n'), after.join('\n'))
+  fill = all && now ? { all, now, next: next.filter((r): r is TextRange => !!r) } : null
+}
+
+/** Goes to the template's next part; false when there is none to go to from here. */
+function nextPart(sameLine: boolean): boolean {
+  if (!fill) return false
+  const at = offsetOf(sel.head)
+  if (at < fill.all.from || at > fill.all.to) {
+    fill = null
+    return false
+  }
+  if (sameLine && pointAt(fill.now.from).line !== sel.head.line) return false
+  const [now, ...next] = fill.next
+  if (!now) return false
+  sel = { anchor: pointAt(now.from), head: pointAt(now.to) }
+  fill = next.length ? { ...fill, now, next } : null
+  lastEdit.kind = ''
+  goalCol = null
+  drawSelection(true)
+  return true
+}
+
 // ------------------------------------------------ autocomplete
+
+/** The caret is in a comment or a string (blanked by codeOnly). */
+function inText(): boolean {
+  if (!state.language.cLike || !sel.head.col) return false
+  return te.insideText(state.lines[sel.head.line - 1] ?? '', codeOnly(state.lines)[sel.head.line - 1] ?? '', sel.head.col)
+}
 
 let wordsCache: { text: string; words: string[] } | null = null
 const completer = installComplete({
@@ -1506,11 +1581,40 @@ const completer = installComplete({
     return wordsCache.words
   },
   types: () => projectTypes.keys(),
+  templates(word) {
+    if (state.language.id !== 'csharp') return []
+    if (inText()) return []
+    const code = codeOnly(state.lines)[sel.head.line - 1] ?? ''
+    const from = sel.head.col - word.length
+    // Outside any type, `using` is the directive.
+    const outside = !nav.scopeAt(sel.head.line).length
+    return templatesAt(code.slice(0, from)).filter((t) => !outside || t.name !== 'using')
+  },
   accept(item, prefix) {
     if (!editable()) return
     const head = sel.head
     const line = state.lines[head.line - 1] ?? ''
     const start = { line: head.line, col: head.col - prefix.length }
+    fill = null
+    if (item.template) {
+      const code = codeOnly(state.lines)
+      const type = [...nav.scopeAt(head.line)].reverse().find((s) => ['class', 'struct', 'record'].includes(s.kind))
+      const { text, stops } = expandTemplate(item.template, {
+        indent: /^[ \t]*/.exec(line)![0],
+        unit: indentUnitOf(),
+        index: loopVariable(code, head.line),
+        typeName: type?.name,
+        modified: /\w\s+$/.test(line.slice(0, start.col))
+      })
+      const base = offsetOf(start)
+      const [now, ...next] = stops.map((r) => ({ from: base + r.from, to: base + r.to }))
+      const r = te.replace(state.lines, start, head, text)
+      commit(r.lines, te.caretAt(r.caret), 'complete')
+      sel = { anchor: pointAt(now.from), head: pointAt(now.to) }
+      drawSelection(true)
+      if (next.length) fill = { all: { from: base, to: base + text.length }, now, next }
+      return
+    }
     const ins = insertionOf(item, line.slice(0, start.col), /^[ \t]*/.exec(line)![0], indentUnitOf())
     const r = te.replace(state.lines, start, head, ins.text)
     const upTo = ins.text.slice(0, ins.caret).split('\n')
@@ -1522,6 +1626,10 @@ const completer = installComplete({
 /** Keys in the code: the autocomplete list first, then editing; the list follows the typing. */
 function editKey(e: KeyboardEvent): boolean {
   if (completer.onKey(e)) return true
+  if (fill && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !(e.target as HTMLElement).closest?.('input, textarea, select')) {
+    if (e.key === 'Escape') fill = null
+    else if ((e.key === 'Tab' || e.key === 'Enter') && nextPart(e.key === 'Enter')) return true
+  }
   const ctrl = e.ctrlKey || e.metaKey
   if (ctrl && !e.altKey && !e.shiftKey && e.code === 'Space') {
     if ((e.target as HTMLElement).closest?.('input, textarea, select')) return false
@@ -1530,7 +1638,7 @@ function editKey(e: KeyboardEvent): boolean {
   }
   const handled = editKeyInner(e)
   if (!handled) return false
-  if (e.key.length === 1 && /[A-Za-z0-9_]/.test(e.key) && !ctrl) completer.update()
+  if (e.key.length === 1 && /[A-Za-z0-9_]/.test(e.key) && !ctrl && !inText()) completer.update()
   else if (e.key === 'Backspace' && !ctrl && completer.isOpen()) completer.update()
   else completer.close()
   return true
@@ -1549,7 +1657,7 @@ function editKeyInner(e: KeyboardEvent): boolean {
   const [start, end] = te.ordered(sel)
 
   if (e.key.length === 1 && ((!ctrl && !e.altKey) || altGr)) {
-    typeText(e.key)
+    typeKey(e.key)
     return true
   }
   // Bookmarks: F11 (or Ctrl+Alt+K) sets one, Shift+F11 (or Ctrl+Alt+L) goes to the next.
@@ -1603,7 +1711,7 @@ function editKeyInner(e: KeyboardEvent): boolean {
   switch (e.key) {
     case 'Enter': {
       if (!editable()) return true
-      const r = te.newline(lines, sel, indentUnitOf())
+      const r = te.newline(lines, sel, indentUnitOf(), maskOf())
       commit(r.lines, te.caretAt(r.caret), 'newline')
       return true
     }
@@ -1618,6 +1726,12 @@ function editKeyInner(e: KeyboardEvent): boolean {
     case 'Backspace':
     case 'Delete': {
       if (!editable()) return true
+      const mask = e.key === 'Backspace' ? maskOf() : null
+      if (mask && te.inEmptyPair(lines, sel, mask)) {
+        const r = te.replace(lines, { line: head.line, col: head.col - 1 }, { line: head.line, col: head.col + 1 }, '')
+        commit(r.lines, te.caretAt(r.caret), 'delete')
+        return true
+      }
       const r = e.key === 'Backspace' ? te.deleteBackward(lines, sel, false, indentUnitOf()) : te.deleteForward(lines, sel)
       commit(r.lines, te.caretAt(r.caret), 'delete')
       return true
@@ -1728,6 +1842,7 @@ orca.document!.onDidChange((doc) => {
   const first = state.text === '' && state.lines.length === 0
   // A change from outside (an agent, Unity, Source view) wins over edits not sent yet.
   dropUnsent()
+  fill = null
   state.text = doc.content.text
   state.lines = state.text.replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '').split('\n')
   sel = { anchor: te.clamp(state.lines, sel.anchor), head: te.clamp(state.lines, sel.head) }

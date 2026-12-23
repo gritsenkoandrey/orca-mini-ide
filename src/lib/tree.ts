@@ -50,21 +50,44 @@ export type Decorate = (path: string) => Partial<Pick<TreeItem, 'description' | 
 /** Rows under a file, such as its search matches; a file with rows opens like a folder. */
 export type FileChildren = (path: string) => TreeItem[] | undefined
 
-/** Tree items for `node`'s children: folders first, then files, each sorted by name. */
+/** A folder holding nothing but one folder shares its row, as in VS Code: `Assets/Scripts`. */
+function compact(dir: DirNode): { dir: DirNode; label: string } {
+  let label = dir.name
+  while (dir.files.length === 0 && dir.dirs.size === 1) {
+    dir = [...dir.dirs.values()][0]
+    label += `/${dir.name}`
+  }
+  return { dir, label }
+}
+
+/** Files in a folder and below it. */
+export function countFiles(node: DirNode): number {
+  let total = node.files.length
+  for (const dir of node.dirs.values()) total += countFiles(dir)
+  return total
+}
+
+/**
+ * Tree items for `node`'s children: folders first, then files, each sorted by name. With `counts`
+ * each folder says how many files it holds.
+ */
 export function toItems(
   node: DirNode,
   expanded: ReadonlySet<string>,
   decorate?: Decorate,
-  fileChildren?: FileChildren
+  fileChildren?: FileChildren,
+  counts = false
 ): TreeItem[] {
   const items: TreeItem[] = []
   for (const name of [...node.dirs.keys()].sort(byName)) {
-    const dir = node.dirs.get(name) as DirNode
+    const { dir, label } = compact(node.dirs.get(name) as DirNode)
     const key = dirKey(dir.path)
+    const row: TreeItem = { key, label, icon: 'folder' }
+    if (counts) row.description = String(countFiles(dir))
     items.push(
       expanded.has(key)
-        ? { key, label: dir.name, icon: 'folder', children: toItems(dir, expanded, decorate, fileChildren) }
-        : { key, label: dir.name, icon: 'folder', hasChildren: true }
+        ? { ...row, children: toItems(dir, expanded, decorate, fileChildren, counts) }
+        : { ...row, hasChildren: true }
     )
   }
   for (const name of [...node.files].sort(byName)) {

@@ -42,3 +42,11 @@ test('keys, ancestors and counts', () => {
   assert.deepEqual(ancestorKeys('Readme.cs'), [])
   assert.equal(countDirs(buildIndex(FILES)), 3)
 })
+
+test('a chain of single folders shares a row; counts cover the folders below', () => {
+  const index = buildIndex(['src/lib/a.ts', 'src/lib/deep/b.ts', 'editor/c.ts'])
+  const items = toItems(index, new Set([dirKey('src/lib')]), undefined, undefined, true)
+  assert.deepEqual(items.map((i) => [i.key, i.label, i.description]), [['d:editor', 'editor', '1'], ['d:src/lib', 'src/lib', '2']])
+  assert.deepEqual(items[1].children?.map((i) => i.key), ['d:src/lib/deep', 'f:src/lib/a.ts'])
+  assert.equal(toItems(index, new Set())[0].description, undefined)
+})

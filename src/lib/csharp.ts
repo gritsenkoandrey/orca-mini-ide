@@ -71,6 +71,14 @@ export function codeOnly(lines: readonly string[]): string[] {
   return out
 }
 
+/**
+ * True when line `i` (0-based) of blanked code ends with a name whose `(` is on the next line, as in
+ * `void Play` / `(`. Reading line by line, such a method looks like a field.
+ */
+export function parenBelow(code: readonly string[], i: number): boolean {
+  return /[\w>]\s*$/.test(code[i] ?? '') && !/^\s*#/.test(code[i]) && /^\s*\(/.test(code[i + 1] ?? '')
+}
+
 export type SymbolKind = 'namespace' | 'class' | 'struct' | 'interface' | 'enum' | 'record' | 'method' | 'constructor' | 'property' | 'field' | 'event' | 'enumMember'
 
 export type CsSymbol = {
@@ -122,10 +130,14 @@ export function outline(lines: readonly string[]): CsSymbol[] {
   const add = (kind: SymbolKind, name: string, line: number, matched: string) =>
     symbols.push({ kind, name, line, col: Math.max(0, matched.lastIndexOf(name)), depth: stack.length })
 
-  code.forEach((text, index) => {
+  /** Open `(` of a declaration: its parameters on lines of their own are not fields. */
+  let parens = 0
+
+  code.forEach((raw, index) => {
     const line = index + 1
     const here = scope()
-    if (here !== 'body' && text.trim()) {
+    const text = parenBelow(code, index) ? `${raw}(` : raw
+    if (here !== 'body' && parens === 0 && text.trim()) {
       let m: RegExpExecArray | null
       if ((m = NAMESPACE_RE.exec(text))) {
         add('namespace', m[1], line, m[0])
@@ -164,7 +176,11 @@ export function outline(lines: readonly string[]): CsSymbol[] {
         }
       }
     }
-    for (const c of text) {
+    for (const c of raw) {
+      if (c === '(') parens++
+      else if (c === ')') parens = Math.max(0, parens - 1)
+      // Also after an unfinished `(`: the rest of the file is still read.
+      else if (c === '{' || c === '}' || c === ';') parens = 0
       if (c === '{') {
         // A block nobody announced: inside a type it is a member body we skip.
         const opened = pending ?? (scope() === 'top' ? 'top' : 'body')
@@ -269,17 +285,19 @@ export function foldRanges(lines: readonly string[], symbols: readonly CsSymbol[
   return folds.sort((a, b) => a.start - b.start || b.end - a.end)
 }
 
-/** The declaration as written: from its line up to `{`, `;` or `=>`, at most 4 lines, joined. */
+/** The declaration as written: from its line up to `{`, `;` or `=>`, joined: 4 lines, more while its parameters go on. */
 export function signatureAt(lines: readonly string[], line: number): string {
   const parts: string[] = []
-  for (let n = line; n <= Math.min(lines.length, line + 3); n++) {
+  let open = 0
+  for (let n = line; n <= Math.min(lines.length, line + (open > 0 ? 20 : 3)); n++) {
     let text = lines[n - 1].trim()
     const stop = text.search(/\{|=>|;/)
     if (stop !== -1) text = text.slice(0, stop + (text[stop] === ';' ? 1 : 0)).trim()
     if (text) parts.push(text)
     if (stop !== -1) break
+    open += text.split('(').length - text.split(')').length
   }
-  return parts.join(' ').replace(/\s+/g, ' ').slice(0, 300)
+  return parts.join(' ').replace(/\s+/g, ' ').replace(/([\w>]) ?\( /g, '$1(').replace(/ \)/g, ')').slice(0, 300)
 }
 
 /** The `<summary>` (or the plain text) of the `///` comment right above a declaration and its attributes. */

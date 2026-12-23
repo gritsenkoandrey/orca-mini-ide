@@ -6,7 +6,7 @@ import { encodeChanges } from './lib/changes'
 import { parseConfig } from './lib/config'
 import { forgetLocated, locate, run as runProgram, runFile, type RunOptions } from './lib/exec'
 import { actionArgs, cliFailure, editorState, instanceFor, parseConsole, parseInstances, type UnityAction, type UnityInstance } from './lib/unitycli'
-import { gitStatus, lineMarks, nestedRepos, repoOf, scriptChanges } from './lib/git'
+import { gitStatus, lineMarks, nestedRepos, repoOf, scriptChanges, withLineCounts } from './lib/git'
 import * as gitops from './lib/gitops'
 import { declarationsOf, docAbove, outline, signatureAt } from './lib/csharp'
 import { previewOf } from './lib/search'
@@ -282,7 +282,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.log(`git: ${result.status}${result.status === 'error' ? ` ${result.message}` : ''}`)
         return result.status === 'error' ? { status: 'error', workspaceId, message: result.message } : { status: result.status, workspaceId }
       }
-      const scripts = scriptChanges(result.changes, config)
+      const scripts = await withLineCounts(workspace.root, scriptChanges(result.changes, config), run)
       orca.log(`git: ${scripts.length} of ${result.changes.length} changes are scripts, ${result.ms} ms`)
       return {
         status: 'ok',

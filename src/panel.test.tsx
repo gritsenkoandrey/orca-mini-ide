@@ -55,17 +55,17 @@ test('shows the focused project tree and follows a switch', async () => {
 test('expanding folders keeps them open per workspace and a click opens the file', async () => {
   const view = await mount(panel, { host: host({ 'file.open': () => ({ opened: true }) }) })
   await view.emit('workspace.changed', context('a'))
-  await view.expand(TREE, 'd:Assets')
+  // Assets holds only Scripts: they share a row.
   await view.expand(TREE, 'd:Assets/Scripts')
   await view.expand(TREE, 'd:Assets/Scripts/UI')
-  assert.deepEqual(view.persisted.workspace['tree.expanded'], ['d:Assets', 'd:Assets/Scripts', 'd:Assets/Scripts/UI'])
+  assert.deepEqual(view.persisted.workspace['tree.expanded'], ['d:Assets/Scripts', 'd:Assets/Scripts/UI'])
 
   await view.selectItem(TREE, 'f:Assets/Scripts/UI/Player.cs')
   assert.equal(view.persisted.workspace['tree.selected'], 'f:Assets/Scripts/UI/Player.cs')
   assert.ok(JSON.stringify(view.host.calls).includes('Assets/Scripts/UI/Player.cs'))
 
   await view.collapse(TREE, 'd:Assets/Scripts')
-  assert.deepEqual(view.persisted.workspace['tree.expanded'], ['d:Assets', 'd:Assets/Scripts/UI'])
+  assert.deepEqual(view.persisted.workspace['tree.expanded'], ['d:Assets/Scripts/UI'])
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -79,7 +79,7 @@ test('a failed open shows why', async () => {
     })
   })
   await view.emit('workspace.changed', context('a'))
-  await view.expand(TREE, 'd:Assets')
+  // Assets holds only Scripts: they share a row.
   await view.expand(TREE, 'd:Assets/Scripts')
   await view.expand(TREE, 'd:Assets/Scripts/UI')
   await view.activateItem(TREE, 'f:Assets/Scripts/UI/Menu.cs')
@@ -142,9 +142,9 @@ test('plural forms', () => {
 })
 
 const CHANGES: Change[] = [
-  { path: 'Assets/Scripts/UI/Player.cs', kind: 'M', deleted: false },
+  { path: 'Assets/Scripts/UI/Player.cs', kind: 'M', deleted: false, added: 12, removed: 3 },
   { path: 'Assets/Scripts/UI/Renamed.cs', kind: 'R', deleted: false, oldPath: 'Assets/Scripts/UI/Old.cs' },
-  { path: 'Assets/Scripts/Gone.cs', kind: 'D', deleted: true }
+  { path: 'Assets/Scripts/Gone.cs', kind: 'D', deleted: true, added: 0, removed: 7 }
 ]
 
 function itemOf(view: Awaited<ReturnType<typeof mount>>, key: string): Record<string, unknown> | undefined {
@@ -175,18 +175,19 @@ test('"Changed" shows only changed scripts, opens their folders, and marks each 
   await view.emit('workspace.changed', context('a'))
   assert.ok(view.find({ type: 'Tab', label: 'Changed · 3' }))
   // "All" shows the letters too, on files that exist.
-  await view.expand(TREE, 'd:Assets')
+  // Assets holds only Scripts: they share a row.
   await view.expand(TREE, 'd:Assets/Scripts')
   await view.expand(TREE, 'd:Assets/Scripts/UI')
-  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Player.cs')?.description, 'M · modified')
+  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Player.cs')?.description, 'M +12 −3')
 
   await view.select(TABS, 'changed')
   assert.equal(view.persisted.workspace['filter.changed'], true)
-  assert.ok(view.find({ text: '3 changed scripts' }))
+  assert.ok(view.find({ text: '3 changed: 1 modified, 1 deleted, 1 renamed · +12 −10' }))
   assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
-  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Renamed.cs')?.description, 'R · renamed ← Old.cs')
+  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Renamed.cs')?.description, 'R ← Old.cs')
+  assert.equal(itemOf(view, 'd:Assets/Scripts')?.description, '3')
   const gone = itemOf(view, 'f:Assets/Scripts/Gone.cs')
-  assert.equal(gone?.description, 'D · deleted')
+  assert.equal(gone?.description, 'D −7')
   assert.equal(gone?.disabled, true)
 
   // A deleted file is never opened.
@@ -328,7 +329,7 @@ test('text search: modes, debounce, results grouped by file, options and "Change
     })
   })
   await view.emit('workspace.changed', context('a'))
-  await view.press({ text: 'Text' })
+  await view.press({ label: 'Search text in files' })
   assert.equal(view.persisted.workspace['search.mode'], 'text')
   await view.type(SEARCH, 'S')
   await view.type(SEARCH, 'top')
@@ -356,7 +357,7 @@ test('text search: modes, debounce, results grouped by file, options and "Change
   assert.equal(requests.at(-1)?.changedOnly, false)
 
   // Back to names: the tree returns, without the text query's results.
-  await view.press({ text: 'File name' })
+  await view.press({ label: 'Search file names' })
   assert.ok(view.find({ text: '3 scripts' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
