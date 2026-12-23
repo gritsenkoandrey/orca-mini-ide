@@ -747,8 +747,8 @@ function SearchBox() {
   const query = mode === 'name' ? read(nameQuery) : read(textQuery)
   const setQuery = mode === 'name' ? setNameQuery : setTextQuery
   return (
-    <Row gap="xs" align="center">
-      <Box grow>
+    <Box direction="row" gap="xs" align="center">
+      <Box grow shrink minWidth={0}>
         <Input
           label={mode === 'name' ? 'Search by file name' : 'Search text in code'}
           labelHidden
@@ -760,8 +760,8 @@ function SearchBox() {
           onSubmit={mode === 'text' ? () => void runTextSearch() : undefined}
         />
       </Box>
-      {query ? <IconButton icon="close" label="Clear search" variant="ghost" size="sm" onPress={() => setQuery('')} /> : null}
-      <Row gap="none">
+      <Box direction="row" align="center" shrink={false}>
+        {query ? <IconButton icon="close" label="Clear search" variant="ghost" size="sm" onPress={() => setQuery('')} /> : null}
         {mode === 'text' ? (
           <Button size="sm" variant={read(caseSensitive) ? 'solid' : 'ghost'} tooltip="Match case" onPress={() => toggleOption(caseSensitive)}>
             Aa
@@ -774,8 +774,8 @@ function SearchBox() {
         ) : null}
         <IconButton icon="file-text" label="Search file names" variant={mode === 'name' ? 'solid' : 'ghost'} size="sm" onPress={() => setSearchMode('name')} />
         <IconButton icon="code" label="Search text in files" variant={mode === 'text' ? 'solid' : 'ghost'} size="sm" onPress={() => setSearchMode('text')} />
-      </Row>
-    </Row>
+      </Box>
+    </Box>
   )
 }
 
@@ -813,8 +813,8 @@ function ReplaceBox() {
   const notice = read(replaceNotice)
   return (
     <Stack gap="xs">
-      <Row gap="xs" align="center">
-        <Box grow>
+      <Box direction="row" gap="xs" align="center">
+        <Box grow shrink minWidth={0}>
           <Input
             label="Replace with"
             labelHidden
@@ -827,10 +827,12 @@ function ReplaceBox() {
             }}
           />
         </Box>
-        <Button size="sm" variant="outline" disabled={!count || read(replaceBusy)} onPress={() => set(replaceAsk, true)}>
-          Replace all
-        </Button>
-      </Row>
+        <Box shrink={false}>
+          <Button size="sm" variant="outline" disabled={!count || read(replaceBusy)} onPress={() => set(replaceAsk, true)}>
+            Replace all
+          </Button>
+        </Box>
+      </Box>
       {read(replaceAsk) && answer ? (
         <Callout tone="warning" title={`Replace ${count} ${plural(count, 'match', 'matches')} in ${answer.fileCount} ${plural(answer.fileCount, 'file')}?`}>
           <Stack gap="xs">

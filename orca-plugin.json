@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "mini-ide",
   "name": "Mini IDE",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "A small IDE for Unity C# inside Orca: a project tree with search, Git and changed files, and a Rider-style editor with code navigation, autocomplete, code templates and rename. Shows Unity compile errors in the code, runs Play / Stop / Recompile, and sends code to an agent chat.",
   "engines": {
     "orca": ">=1.4.257"
@@ -337,6 +337,6 @@
   "cover": { "path": "media/cover.png", "alt": "Mini IDE: the Scripts panel next to the Reader showing Unity C# with color swatches and rainbow brackets" },
   "screenshots": [
     { "path": "media/screenshot-reader.png", "caption": "Scripts panel and the Reader", "alt": "Project tree with changed files and a C# script open in the Reader" },
-    { "path": "media/screenshot-search.png", "caption": "Search and replace across scripts", "alt": "Text search for Color with matches grouped by file and a Replace all box" }
+    { "path": "media/screenshot-search.png", "caption": "Search and replace, and changed files with line counts", "alt": "Text search for Outline with matches grouped by file and a Replace all box, next to the Changed tab with added and removed line counts" }
   ]
 }
