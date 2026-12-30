@@ -226,6 +226,9 @@ test('reader.declarations finds types first, in the file of their name, then mem
       ['Assets/Health.cs:1:14 class', 'Assets/Unit.cs:4:19 property']
     )
     assert.equal(answer.declarations[1].preview, 'public Health Health { get; set; }')
+    // No doc comment: the field is left out, as Orca refuses an answer with an `undefined` in it.
+    assert.deepEqual(answer, JSON.parse(JSON.stringify(answer)))
+    assert.ok(!('doc' in answer.declarations[0]))
     let code = ''
     await worker.request('reader.declarations', { workspaceId: ID, name: 'a.b' }).catch((e: { code: string }) => (code = e.code))
     assert.equal(code, 'invalid_params')

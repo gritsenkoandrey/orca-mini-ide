@@ -243,7 +243,7 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+E', 'Recent files'],
   ['Ctrl+F · F3', 'Find in file'],
   ['Ctrl+Shift+F', 'Find in project'],
-  ['F12 · Ctrl+click', 'Go to declaration'],
+  ['F12 · Ctrl+click · Alt+click', 'Go to declaration'],
   ['Shift+F12 · Alt+F7', 'Find usages'],
   ['Ctrl+Alt+B', 'Inheritors and implementations'],
   ['Alt+←', 'Back'],
@@ -498,6 +498,13 @@ function reveal(line: number): void {
   const n = Math.max(1, Math.min(line, state.lines.length))
   nav.unfoldAt(n)
   setCurrent(n)
+  // The caret goes along, or typing would go on at the old place and pull the highlight back.
+  fill = null
+  lastEdit.kind = ''
+  const head = te.home(state.lines, { line: n, col: Infinity })
+  sel = { anchor: head, head }
+  goalCol = null
+  drawSelection(false)
   scheduleStatus()
   const div = lineDiv(n)
   if (!div) return
@@ -1011,7 +1018,8 @@ $<HTMLButtonElement>('structure').addEventListener('click', () =>
 
 document.addEventListener('selectionchange', () => requestAnimationFrame(placeAddButton))
 scrollBox.addEventListener('mousedown', (e) => {
-  if (e.target === addButton) return
+  // With Ctrl or Alt the click goes to a declaration and the caret does not come here.
+  if (e.target === addButton || e.ctrlKey || e.metaKey || e.altKey) return
   const line = (e.target as Element).closest?.('.ln') as HTMLElement | null
   if (line) setCurrent(Number(line.dataset.n))
 })

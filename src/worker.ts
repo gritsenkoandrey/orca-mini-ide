@@ -69,6 +69,13 @@ export function deactivate(): void {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  // Orca refuses a whole answer that holds an `undefined` anywhere ("a non-JSON value"), such as
+  // an optional field that is not there. Through JSON those fields are left out.
+  const handle = ((name: string, handler: (input: unknown, context: unknown) => unknown) =>
+    (orca.panels.handle as (name: string, handler: (input: unknown, context: unknown) => unknown) => unknown)(name, async (input, context) => {
+      const answer = await handler(input, context)
+      return answer === undefined ? null : JSON.parse(JSON.stringify(answer))
+    })) as unknown as OrcaWorkerApi['panels']['handle']
   const host = orca.host as unknown as Host
   const scope = new CancelScope()
   /** Roots of the workspaces seen so far, by id. */
@@ -222,7 +229,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     for (const id of known.keys()) forgetFiles(id, true)
   })
 
-  orca.panels.handle('workspace.resolve', async ({ workspaceId }) => {
+  handle('workspace.resolve', async ({ workspaceId }) => {
     const answer = await resolveWorkspace(host, workspaceId)
     const id =
       answer.status === 'ok' ? answer.workspace.workspaceId : answer.status === 'unsupported' ? answer.workspaceId : null
@@ -236,13 +243,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answer
   })
 
-  orca.panels.handle('env.tools', async ({ refresh }): Promise<ToolsInfo> => {
+  handle('env.tools', async ({ refresh }): Promise<ToolsInfo> => {
     if (refresh) forgetLocated()
     const [git, rg, cli] = await Promise.all([locate('git'), locate('rg'), locate('orca')])
     return { git, rg, orca: cli }
   })
 
-  orca.panels.handle('tree.list', async ({ workspaceId }, { signal }): Promise<TreeAnswer> => {
+  handle('tree.list', async ({ workspaceId }, { signal }): Promise<TreeAnswer> => {
     const run = scope.begin('tree', signal)
     try {
       let workspace: WorkspaceInfo
@@ -268,7 +275,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('git.status', async ({ workspaceId }, { signal }): Promise<GitAnswer> => {
+  handle('git.status', async ({ workspaceId }, { signal }): Promise<GitAnswer> => {
     const run = scope.begin('git', signal)
     try {
       let workspace: WorkspaceInfo
@@ -297,7 +304,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('rename.preview', async ({ workspaceId, name }, { signal }) => {
+  handle('rename.preview', async ({ workspaceId, name }, { signal }) => {
     if (!validName(name)) throw hostError('invalid_params', 'Not a C# name')
     const workspace = await workspaceFor(workspaceId)
     const config = await readConfig()
@@ -313,7 +320,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { files, total: files.reduce((n, f) => n + f.count, 0), file: fileOfType(cs, name) }
   })
 
-  orca.panels.handle('rename.apply', async ({ workspaceId, name, newName, renameFile }, { signal }) => {
+  handle('rename.apply', async ({ workspaceId, name, newName, renameFile }, { signal }) => {
     if (!validName(name) || !validName(newName)) throw hostError('invalid_params', 'Not a C# name')
     const workspace = await workspaceFor(workspaceId)
     const config = await readConfig()
@@ -358,7 +365,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { files, matches, renamed, failed: failed.slice(0, 20) }
   })
 
-  orca.panels.handle('search.replace', async (input, { signal }) => {
+  handle('search.replace', async (input, { signal }) => {
     const workspace = await workspaceFor(input.workspaceId)
     if (!input.query) return { files: 0, matches: 0, failed: [] }
     const config = await readConfig()
@@ -394,7 +401,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { files: changedFiles, matches, failed: failed.slice(0, 20) }
   })
 
-  orca.panels.handle('search.text', async (input, { signal }): Promise<TextSearchAnswer> => {
+  handle('search.text', async (input, { signal }): Promise<TextSearchAnswer> => {
     const { workspaceId } = input
     const run = scope.begin('search', signal)
     try {
@@ -450,7 +457,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answer.opened === true
   }
 
-  orca.panels.handle('editor.active', async ({ workspaceId }) => {
+  handle('editor.active', async ({ workspaceId }) => {
     // Host API 1.10 has no way to read the active tab (docs/Orca-API-research.md). If a later
     // Orca adds `editor.getActiveFile` as proposed there, use it; its exact shape is not settled,
     // so read it defensively and fall back on anything unexpected.
@@ -466,13 +473,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('file.open', async ({ workspaceId, path }) => {
+  handle('file.open', async ({ workspaceId, path }) => {
     await openable(workspaceId, path)
     remember({ workspaceId, path, reveal: null, at: Date.now() })
     return { opened: await editorOpen(workspaceId, path) }
   })
 
-  orca.panels.handle('file.openAt', async ({ workspaceId, path, line, column }, { signal }) => {
+  handle('file.openAt', async ({ workspaceId, path, line, column }, { signal }) => {
     const workspace = await openable(workspaceId, path)
     const run = scope.begin('open', signal)
     remember({ workspaceId, path, reveal: { line, column }, at: Date.now() })
@@ -491,7 +498,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('reader.locate', async ({ hash, length, workspaceId }, { signal }) => {
+  handle('reader.locate', async ({ hash, length, workspaceId }, { signal }) => {
     const started = Date.now()
     // The reader's own workspace, else the focused one, may be one the panel never showed.
     const hinted = workspaceId ?? (known.size === 0 ? null : undefined)
@@ -549,7 +556,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('reader.marks', async ({ workspaceId, path }, { signal }) => {
+  handle('reader.marks', async ({ workspaceId, path }, { signal }) => {
     const workspace = await openable(workspaceId, path)
     const text = await nodeDeps.read(nodePath.join(workspace.root, path))
     const lineCount = text === null ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
@@ -558,7 +565,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Recent answers by workspace and name: hovering asks for the same names over and over. */
   const declarationCache = new Map<string, { at: number; answer: { declarations: Declaration[]; searched: number; ms: number } }>()
-  orca.panels.handle('reader.declarations', async ({ workspaceId, name }, { signal }) => {
+  handle('reader.declarations', async ({ workspaceId, name }, { signal }) => {
     const started = Date.now()
     if (!/^[A-Za-z_]\w{0,127}$/.test(name)) throw hostError('invalid_params', 'Not a name')
     const cacheKey = `${workspaceId}\n${name}`
@@ -603,7 +610,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answer
   })
 
-  orca.panels.handle('reader.vision', async ({ workspaceId, path, members }, { signal }) => {
+  handle('reader.vision', async ({ workspaceId, path, members }, { signal }) => {
     const started = Date.now()
     const workspace = await openable(workspaceId, path)
     const list = members.slice(0, 1000)
@@ -631,7 +638,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   const typeIndexes = new Map<string, { at: number; types: Record<string, TypeKind> }>()
-  orca.panels.handle('reader.types', async ({ workspaceId }, { signal }) => {
+  handle('reader.types', async ({ workspaceId }, { signal }) => {
     const started = Date.now()
     const cached = typeIndexes.get(workspaceId)
     if (cached && Date.now() - cached.at < 60_000) return { types: cached.types, ms: 0 }
@@ -650,7 +657,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const goIndexes = new Map<string, { files: string; types: string }>()
   const hierarchies = new Map<string, Hierarchy>()
-  orca.panels.handle('project.items', async ({ workspaceId }, { signal }) => {
+  handle('project.items', async ({ workspaceId }, { signal }) => {
     const started = Date.now()
     const cached = goIndexes.get(workspaceId)
     if (cached) return { ...cached, ms: 0 }
@@ -671,9 +678,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ...index, ms }
   })
 
-  orca.panels.handle('project.recent', async ({ workspaceId }) => ({ paths: visits.get(workspaceId) ?? [] }))
+  handle('project.recent', async ({ workspaceId }) => ({ paths: visits.get(workspaceId) ?? [] }))
 
-  orca.panels.handle('reader.hunk', async ({ workspaceId, path, line }, { signal }) => {
+  handle('reader.hunk', async ({ workspaceId, path, line }, { signal }) => {
     const workspace = await openable(workspaceId, path)
     const repo = await repoOf(workspace.root, path)
     const diff = await runGit('git', ['--no-optional-locks', '-c', 'core.quotepath=off', 'diff', '-U0', '--no-color', '--no-ext-diff', 'HEAD', '--', repo.path], {
@@ -684,7 +691,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { hunk: hunkAt(parseHunks(diff.stdout), line) }
   })
 
-  orca.panels.handle('reader.usages', async ({ workspaceId, name }, { signal }) => {
+  handle('reader.usages', async ({ workspaceId, name }, { signal }) => {
     if (!/^[A-Za-z_]\w{0,127}$/.test(name)) throw hostError('invalid_params', 'Not a name')
     const workspace = await workspaceFor(workspaceId)
     const { files } = await scriptsOf(workspace, signal)
@@ -692,7 +699,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { matches: result.matches, matchCount: result.matchCount, ms: result.ms }
   })
 
-  orca.panels.handle('chat.list', async () => {
+  handle('chat.list', async () => {
     const result = await runCli(['agent', 'list', '--json'], { timeoutMs: 15_000 })
     if (result.code !== 0) return { chats: [], error: sendFailure(result.code, result.stdout, result.stderr) ?? 'orca agent list failed' }
     try {
@@ -702,7 +709,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('chat.send', async ({ id, text }) => {
+  handle('chat.send', async ({ id, text }) => {
     if (!/^orca_session_id:[\w-]+$/.test(id)) throw hostError('invalid_params', 'Unknown chat')
     if (!text.trim()) throw hostError('invalid_params', 'Empty message')
     const result = await runCli(sendArgs(id, text), { timeoutMs: 20_000 })
@@ -711,7 +718,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return reason ? { sent: false, reason } : { sent: true }
   })
 
-  orca.panels.handle('reader.branch', async ({ workspaceId }, { signal }) => {
+  handle('reader.branch', async ({ workspaceId }, { signal }) => {
     const workspace = await workspaceFor(workspaceId)
     const branchIn = (cwd: string) => runGit('git', ['--no-optional-locks', 'rev-parse', '--abbrev-ref', 'HEAD'], { cwd, signal, timeoutMs: 5_000 })
     let result = await branchIn(workspace.root)
@@ -724,7 +731,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { branch: branch && branch !== 'HEAD' ? branch : null }
   })
 
-  orca.panels.handle('chat.agents', async () => {
+  handle('chat.agents', async () => {
     const result = await runCli(['agent', 'installed', '--json'], { timeoutMs: 15_000 })
     if (result.code !== 0) return { agents: [], error: sendFailure(result.code, result.stdout, result.stderr) ?? 'orca agent installed failed' }
     try {
@@ -734,7 +741,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('chat.launch', async ({ workspaceId, agent, prompt }) => {
+  handle('chat.launch', async ({ workspaceId, agent, prompt }) => {
     if (!/^[\w.-]{1,64}$/.test(agent)) throw hostError('invalid_params', 'Unknown agent')
     if (!prompt.trim()) throw hostError('invalid_params', 'Empty message')
     const workspace = await workspaceFor(workspaceId)
@@ -765,14 +772,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     return hierarchy
   }
 
-  orca.panels.handle('reader.hierarchy', async ({ workspaceId, path }, { signal }) => {
+  handle('reader.hierarchy', async ({ workspaceId, path }, { signal }) => {
     const started = Date.now()
     await openable(workspaceId, path)
     const hierarchy = await hierarchyOf(workspaceId, signal)
     return { marks: hierarchy.marks(path), ms: Date.now() - started }
   })
 
-  orca.panels.handle('reader.inheritors', async ({ workspaceId, name }, { signal }) => {
+  handle('reader.inheritors', async ({ workspaceId, name }, { signal }) => {
     const started = Date.now()
     if (!/^[A-Za-z_]\w{0,127}$/.test(name)) throw hostError('invalid_params', 'Not a name')
     const hierarchy = await hierarchyOf(workspaceId, signal)
@@ -820,7 +827,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  orca.panels.handle('unity.uses', async ({ workspaceId, path }) => {
+  handle('unity.uses', async ({ workspaceId, path }) => {
     const started = Date.now()
     const workspace = await openable(workspaceId, path)
     const meta = await nodeDeps.read(nodePath.join(workspace.root, `${path}.meta`))
@@ -892,7 +899,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   let problemsCache: { key: string; answer: { log: string | null; project: string | null; matches: boolean; problems: Problem[]; ms: number } } | null = null
-  orca.panels.handle('unity.problems', async ({ workspaceId }) => {
+  handle('unity.problems', async ({ workspaceId }) => {
     const started = Date.now()
     const workspace = await workspaceFor(workspaceId)
     watchLog()
@@ -920,7 +927,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return answer
   })
 
-  orca.panels.handle('unity.logStamp', async () => {
+  handle('unity.logStamp', async () => {
     // Node's stat opens the file, so the size is current even while Unity holds the log open.
     const info = await stat(logPath).catch(() => null)
     return { stamp: info ? `${info.size}:${info.mtimeMs}` : null }
@@ -970,7 +977,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const editorCache = new Map<string, { at: number; answer: Promise<{ cli: boolean; connected: boolean; project: string | null; state: ReturnType<typeof editorState>; reason?: string }> }>()
-  orca.panels.handle('unity.editor', ({ workspaceId }) => editorAnswer(workspaceId))
+  handle('unity.editor', ({ workspaceId }) => editorAnswer(workspaceId))
 
   function editorAnswer(workspaceId: string) {
     const cached = editorCache.get(workspaceId)
@@ -1020,7 +1027,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return projects.find((p) => p.workspaceId === focused) ?? projects[0]
   }
 
-  orca.panels.handle('unity.projects', async () => {
+  handle('unity.projects', async () => {
     const focused = (await host.call('workspace.readContext').catch(() => null))?.workspaceId ?? null
     return { projects: await unityProjects(), focused }
   })
@@ -1092,7 +1099,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.commands.register('unity.recompile', () => commandAction('recompile'))
   }
 
-  orca.panels.handle('unity.run', async ({ workspaceId, action }) => {
+  handle('unity.run', async ({ workspaceId, action }) => {
     const target = await unityTarget(workspaceId)
     if ('reason' in target) return { ok: false, reason: target.reason }
     const result = await runUnity(target.file, ['command', ...actionArgs(action), '--port', String(target.instance.port), '--result-only'], 30_000)
@@ -1101,7 +1108,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return result.code === 0 ? { ok: true } : { ok: false, reason: cliFailure(result.stdout, result.stderr) }
   })
 
-  orca.panels.handle('unity.console', async ({ workspaceId, level, tail }) => {
+  handle('unity.console', async ({ workspaceId, level, tail }) => {
     const target = await unityTarget(workspaceId)
     if ('reason' in target) return { connected: false, entries: [], reason: target.reason }
     const args = ['command', 'console', 'get', '--tail', String(Math.max(1, Math.min(tail, 1000))), '--level', level, '--port', String(target.instance.port), '--result-only']
@@ -1110,7 +1117,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { connected: true, entries: parseConsole(result.stdout, target.folder).entries }
   })
 
-  orca.panels.handle('unity.clear', async ({ workspaceId }) => {
+  handle('unity.clear', async ({ workspaceId }) => {
     const target = await unityTarget(workspaceId)
     if ('reason' in target) return { ok: false, reason: target.reason }
     const result = await runUnity(target.file, ['command', 'console', 'clear', '--port', String(target.instance.port), '--result-only'])
@@ -1144,7 +1151,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.post('project.changed', { workspaceId, paths: [], structure: true, git: true })
   }
 
-  orca.panels.handle('git.view', async ({ workspaceId, repo }, { signal }) => {
+  handle('git.view', async ({ workspaceId, repo }, { signal }) => {
     const { root, repos } = await gitRepos(workspaceId, signal)
     const found = repos.find((r) => r.key === repo) ?? repos[0]
     const list = repos.map((r) => ({ key: r.key, label: r.label }))
@@ -1158,47 +1165,47 @@ export default function activate(orca: OrcaWorkerApi): void {
       : { repos: list, repo: found.key, status, prefix, error: null }
   })
 
-  orca.panels.handle('git.stage', async ({ workspaceId, repo, paths, staged }, { signal }) => {
+  handle('git.stage', async ({ workspaceId, repo, paths, staged }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = staged ? await gitops.stage(cwd, paths, signal) : await gitops.unstage(cwd, paths, signal)
     gitTouched(workspaceId)
     return r
   })
 
-  orca.panels.handle('git.discard', async ({ workspaceId, repo, files }, { signal }) => {
+  handle('git.discard', async ({ workspaceId, repo, files }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = await gitops.discard(cwd, files, signal)
     gitTouched(workspaceId)
     return r
   })
 
-  orca.panels.handle('git.commit', async ({ workspaceId, repo, message, all }, { signal }) => {
+  handle('git.commit', async ({ workspaceId, repo, message, all }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = await gitops.commit(cwd, message, all, signal)
     gitTouched(workspaceId)
     return r
   })
 
-  orca.panels.handle('git.sync', async ({ workspaceId, repo, action }, { signal }) => {
+  handle('git.sync', async ({ workspaceId, repo, action }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = await gitops.sync(cwd, action, signal)
     if (action === 'pull') gitTouched(workspaceId)
     return r
   })
 
-  orca.panels.handle('git.log', async ({ workspaceId, repo, skip, limit }, { signal }) => {
+  handle('git.log', async ({ workspaceId, repo, skip, limit }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = await gitops.log(cwd, skip, limit, signal)
     return Array.isArray(r) ? { commits: r, error: null } : { commits: [], error: r.error }
   })
 
-  orca.panels.handle('git.commitFiles', async ({ workspaceId, repo, sha }, { signal }) => {
+  handle('git.commitFiles', async ({ workspaceId, repo, sha }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = await gitops.commitFiles(cwd, sha, signal)
     return Array.isArray(r) ? { files: r, error: null } : { files: [], error: r.error }
   })
 
-  orca.panels.handle('git.diff', async ({ workspaceId, repo, sha, file, staged }, { signal }) => {
+  handle('git.diff', async ({ workspaceId, repo, sha, file, staged }, { signal }) => {
     const { cwd } = await repoCwd(workspaceId, repo, signal)
     const r = sha ? await gitops.commitDiff(cwd, sha, file.path, signal) : await gitops.workDiff(cwd, file, staged === true, signal)
     return 'error' in r ? { text: '', truncated: false, error: r.error } : { ...r, error: null }
@@ -1206,7 +1213,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // ---------------------------------------------------------------- changes against HEAD
 
-  orca.panels.handle('reader.base', async ({ workspaceId, path }, { signal }) => {
+  handle('reader.base', async ({ workspaceId, path }, { signal }) => {
     const workspace = await openable(workspaceId, path)
     const repo = await repoOf(workspace.root, path)
     const run = (args: string[]) => runGit('git', ['--no-optional-locks', '-c', 'core.quotepath=off', ...args], { cwd: repo.cwd, signal, timeoutMs: 15_000 })

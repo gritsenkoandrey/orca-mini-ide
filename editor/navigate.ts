@@ -1,6 +1,6 @@
 // Getting around in the reader, Rider-style but without a compiler: find in file (Ctrl+F),
 // highlighting a word's other mentions, the file's structure (Ctrl+F12), go to declaration
-// (F12, Ctrl+click) and Git change marks in the gutter.
+// (F12, Ctrl+click, Alt+click) and Git change marks in the gutter.
 import { braceFolds, codeOnly, declarationsOf, indentFolds, docAbove, foldRanges, outline, signatureAt, wordAt, type CsSymbol, type Fold, type SymbolKind } from '../src/lib/csharp'
 import type { Declaration, ReaderLocation, ReaderMarks } from '../src/protocol'
 import type { HierMark, HierTarget } from '../src/lib/hierarchy'
@@ -1992,6 +1992,9 @@ export function installNavigation(ctx: ReaderContext): Navigation {
 
   // ------------------------------------------------------------ mouse
 
+  /** Ctrl, Cmd or Alt held: a click goes to the declaration. */
+  const linkKey = (e: MouseEvent) => e.ctrlKey || e.metaKey || e.altKey
+
   function pointFromMouse(e: MouseEvent): Point | null {
     const doc = document as Document & { caretRangeFromPoint?(x: number, y: number): Range | null }
     const range = doc.caretRangeFromPoint?.(e.clientX, e.clientY)
@@ -2030,7 +2033,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     const at = pointFromMouse(e)
     if (!at) return
     caret = at
-    if (e.ctrlKey || e.metaKey) {
+    if (linkKey(e)) {
       e.preventDefault()
       highlight('mini-link', [])
       void goToDeclaration(at)
@@ -2047,7 +2050,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     const t = e.target as HTMLElement
     const inGutter = !!t.classList?.contains('ln') && e.offsetX < parseFloat(getComputedStyle(t).paddingLeft)
     ctx.codeBox.classList.toggle('gutter-hover', inGutter || !!t.classList?.contains('hier'))
-    const linking = (e.ctrlKey || e.metaKey) && isCsharp()
+    const linking = linkKey(e) && isCsharp()
     ctx.codeBox.classList.toggle('linking', linking)
     if (!linking) {
       if (shown['mini-link']?.length) highlight('mini-link', [])
@@ -2101,7 +2104,9 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     refreshVision(1200)
   })
   document.addEventListener('keyup', (e) => {
-    if (e.key === 'Control' || e.key === 'Meta') {
+    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') {
+      // On Windows a released Alt moves the focus to the window's menu.
+      if (e.key === 'Alt' && ctx.codeBox.classList.contains('linking')) e.preventDefault()
       ctx.codeBox.classList.remove('linking')
       highlight('mini-link', [])
     }
