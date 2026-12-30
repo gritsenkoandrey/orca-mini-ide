@@ -252,6 +252,60 @@ function closingLine(code: readonly string[], from: number, stopBefore: number):
   return null
 }
 
+/**
+ * What a declaration says before its name at `line`:`col`: attributes and modifiers, also on the
+ * lines above. `code` has comments and strings blanked.
+ */
+export function declarationHead(code: readonly string[], line: number, col: number): string {
+  const above = code.slice(Math.max(0, line - 6), line - 1)
+  return [...above, (code[line - 1] ?? '').slice(0, col)].join('\n').split(/[;{}]/).pop() ?? ''
+}
+
+/**
+ * The lines of the member around `line` when the name at `line`:`start` is one of its parameters
+ * or local variables: nothing outside them can mean the same thing. `code` as above.
+ */
+export function localScope(code: readonly string[], symbols: readonly CsSymbol[], name: string, line: number, start: number): { start: number; end: number } | null {
+  if (/\.\s*$/.test((code[line - 1] ?? '').slice(0, start))) return null
+  if (symbols.some((s) => s.name === name && s.line === line && s.col === start)) return null
+  const member = symbols.filter((s) => s.line <= line && (s.kind === 'method' || s.kind === 'constructor' || s.kind === 'property')).pop()
+  if (!member) return null
+  const next = symbols.find((s) => s.line > member.line)
+  let end = closingLine(code, member.line, next ? next.line : code.length + 1)
+  if (end === null) {
+    // No braces: `=> …;` ends at its semicolon.
+    end = member.line
+    while (end < code.length && !code[end - 1].includes(';')) end++
+  }
+  if (line > end) return null
+  const text = code.slice(member.line - 1, end).join('\n')
+  const declared = new RegExp(`(?:^|[^\\w.])([A-Za-z_][\\w.]*)(?:<[^;{}()=]*>)?(?:\\[[,\\s]*\\])*\\??\\s+${name}\\s*(?=[=;,):]|in\\b|when\\b)`, 'g')
+  for (const m of text.matchAll(declared)) if (m[1] === 'var' || (!NOT_TYPES_ALL(m[1]) && m[1] !== 'ref')) return { start: member.line, end }
+  // Lambda parameters have no type: `x => …`, `(a, b) => …`.
+  const lambda = new RegExp(`(?:^|[^\\w.])${name}\\s*=>|\\([^()]*\\b${name}\\b[^()]*\\)\\s*=>`)
+  return !symbols.some((s) => s.name === name) && lambda.test(text) ? { start: member.line, end } : null
+}
+
+/** The lines of the declaration at `line` for a peek: docs and attributes above it, and its body. */
+export function declarationBlock(lines: readonly string[], line: number, max = 400): { start: number; end: number } {
+  const code = codeOnly(lines)
+  let start = line
+  while (start > 1 && /^\s*(\/\/\/|\[.*\]\s*$)/.test(lines[start - 2])) start--
+  let end = line
+  let depth = 0
+  scan: for (let n = line; n <= code.length; n++) {
+    end = n
+    for (const c of code[n - 1]) {
+      if (c === '{') depth++
+      else if (c === '}' && --depth <= 0) break scan
+      else if (c === ';' && depth === 0) break scan
+    }
+    // An enum member or a last parameter: no body follows.
+    if (depth === 0 && /,\s*$/.test(code[n - 1])) break
+  }
+  return { start, end: Math.min(end, start + max - 1) }
+}
+
 /** Blocks a reader can fold: types, multi-line members, #region, a run of usings, /// docs. */
 export function foldRanges(lines: readonly string[], symbols: readonly CsSymbol[] = outline(lines)): Fold[] {
   const code = codeOnly(lines)

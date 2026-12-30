@@ -2,6 +2,7 @@
 // and Tab goes through the parts to fill in. Pure, for tests.
 
 export type Template = {
+  receiver?: number
   name: string
   detail: string
   /** `${n:text}` is a part to fill in (visited 1, 2, …), `$0` where the caret ends. `\t` is an indent step. */
@@ -72,11 +73,11 @@ export type Range = { from: number; to: number }
 export type Expanded = { text: string; stops: Range[] }
 
 export function expandTemplate(t: Template, options: { indent: string; unit: string; index?: string; typeName?: string; modified?: boolean }): Expanded {
-  const source = t.body
+  const source = (t.receiver ? t.body : t.body
     .replace(/PUBLIC/g, options.modified ? '' : 'public ')
     .replace(/PRIVATE/g, options.modified ? '' : 'private ')
     .replace(/INDEX/g, options.index ?? 'i')
-    .replace(/TYPE/g, options.typeName ?? 'ClassName')
+    .replace(/TYPE/g, options.typeName ?? 'ClassName'))
     .replace(/\t/g, () => options.unit)
     .replace(/\n/g, () => `\n${options.indent}`)
   const stops = new Map<number, Range>()

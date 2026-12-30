@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "mini-ide",
   "name": "Mini IDE",
-  "version": "1.1.2",
-  "description": "A small IDE for Unity C# inside Orca: a project tree with search, Git and changed files, and a Rider-style editor with code navigation, autocomplete, code templates and rename. Shows Unity compile errors in the code, runs Play / Stop / Recompile, and sends code to an agent chat.",
+  "version": "1.4.0",
+  "description": "A small IDE for Unity C# inside Orca: a project tree with search, Git and changed files, and a Rider-style editor with code navigation, autocomplete, code templates and rename. Checkpoints and a review of what an agent changed. Shows Unity compile errors in the code, runs Play / Stop / Recompile, and sends code to an agent chat.",
   "engines": {
     "orca": ">=1.4.257"
   },
@@ -125,6 +125,13 @@
         "default": 0,
         "minimum": 0,
         "maximum": 40
+      },
+      {
+        "key": "readerLocalHistory",
+        "title": "Local History",
+        "description": "Keep recent disk versions of C# scripts opened in Reader in local plugin storage. Manage snapshots under Quick Actions.",
+        "type": "boolean",
+        "default": true
       },
       {
         "key": "readerCodeVision",

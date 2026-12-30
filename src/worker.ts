@@ -8,15 +8,22 @@ import { forgetLocated, locate, run as runProgram, runFile, type RunOptions } fr
 import { actionArgs, cliFailure, editorState, instanceFor, parseConsole, parseInstances, type UnityAction, type UnityInstance } from './lib/unitycli'
 import { gitStatus, lineMarks, nestedRepos, repoOf, scriptChanges, withLineCounts } from './lib/git'
 import * as gitops from './lib/gitops'
-import { declarationsOf, docAbove, outline, signatureAt } from './lib/csharp'
+import { declarationBlock, declarationsOf, docAbove, outline, signatureAt } from './lib/csharp'
 import { previewOf } from './lib/search'
 import { authorship, countMentions, parseBlame } from './lib/vision'
 import { scanTypes, scanTypesAt, type TypeKind } from './lib/typekinds'
 import { READER_EXTENSIONS } from './lib/languages'
 import { editorLogPath, logProject, metaGuid, parseEditorLog, projectFolder, scriptRefs, UNITY_ASSET_EXTENSIONS, useKind, type Problem, type UnityUse } from './lib/unity'
 import * as nodeOs from 'node:os'
-import { open as openFile, rename as renamePath, stat, writeFile } from 'node:fs/promises'
-import { fileOfType, renameHits, validName } from './lib/rename'
+import { open as openFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { remember as addSnapshot, trimHistory, type Snapshot } from './lib/history'
+import { bindings, type Binding } from './lib/inspector'
+import { planRename, applyRename, type RenamePlan } from './lib/renamePlan'
+import { validName } from './lib/rename'
+import * as checkpoints from './lib/checkpoints'
+import { commonNamespace, nameProblem, SCRIPT_KINDS, scriptText } from './lib/newscript'
+import { Trail } from './lib/trail'
 import { findAll, replaceHits } from '../editor/find'
 import { hunkAt, parseHunks } from './lib/diff'
 import { isExcludedDir, isScript, type MiniIdeConfig } from './lib/config'
@@ -87,7 +94,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const watchers = new Map<string, FSWatcher>()
   /** The last settings read, for filtering watch events without awaiting. */
   let lastConfig: MiniIdeConfig | null = null
-  const pendingChanges = new Map<string, { paths: Set<string>; structure: boolean; git: boolean; timer: ReturnType<typeof setTimeout> }>()
+  const pendingChanges = new Map<string, { paths: Set<string>; structure: boolean; git: boolean; code: boolean; timer: ReturnType<typeof setTimeout> }>()
 
   function addKnown(workspaceId: string, workspace: WorkspaceInfo): void {
     known.set(workspaceId, workspace)
@@ -126,7 +133,15 @@ export default function activate(orca: OrcaWorkerApi): void {
           return
         }
         const config = lastConfig
-        if (UNITY_ASSET_EXTENSIONS.some((e) => rel.toLowerCase().endsWith(e))) unityIndexes.delete(id)
+        if (rel.endsWith('.meta')) assetNames.delete(id)
+        if (config && (UNITY_ASSET_EXTENSIONS.some(e => rel.toLowerCase().endsWith(e)) || rel.endsWith('.cs.meta'))) {
+          if (parts.slice(0, -1).some(dir => isExcludedDir(dir, config))) return
+          unityIndexes.delete(id)
+          unityBuilding.delete(id)
+          // Scenes and prefabs hold no code: what was learned from the scripts stays.
+          queueChange(id, rel, event === 'rename' && isScript(parts[parts.length - 1], config), false, true)
+          return
+        }
         if (!config || !isScript(parts[parts.length - 1], config)) return
         if (parts.slice(0, -1).some((dir) => isExcludedDir(dir, config))) return
         queueChange(id, rel, event === 'rename', false)
@@ -143,20 +158,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  function queueChange(workspaceId: string, path: string | null, structure: boolean, git: boolean): void {
+  function queueChange(workspaceId: string, path: string | null, structure: boolean, git: boolean, asset = false): void {
     let pending = pendingChanges.get(workspaceId)
     if (!pending) {
       pending = {
         paths: new Set(),
         structure: false,
         git: false,
+        code: false,
         timer: setTimeout(() => {
           const done = pendingChanges.get(workspaceId)!
           pendingChanges.delete(workspaceId)
-          forgetFiles(workspaceId, done.structure)
+          const assets = !done.code && !done.structure
+          if (!assets) forgetFiles(workspaceId, done.structure)
+          for (const p of done.paths) {
+            const workspace = known.get(workspaceId)
+            if (workspace && tracked.has(historyKey(workspace, p))) void capture(workspace, p).catch(historyFailed)
+          }
           const paths = [...done.paths].slice(0, 50)
-          orca.log(`changed: ${done.paths.size} script(s)${done.structure ? ', structure' : ''}${done.git ? ', git' : ''}`)
-          orca.panels.post('project.changed', { workspaceId, paths, structure: done.structure, git: done.git })
+          orca.log(`changed: ${done.paths.size} ${assets ? 'asset' : 'script'}(s)${done.structure ? ', structure' : ''}${done.git ? ', git' : ''}`)
+          orca.panels.post('project.changed', { workspaceId, paths, structure: done.structure, git: done.git, assets })
         }, 400)
       }
       pendingChanges.set(workspaceId, pending)
@@ -164,6 +185,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (path) pending.paths.add(path)
     pending.structure ||= structure
     pending.git ||= git
+    pending.code ||= !asset
   }
 
   async function workspaceFor(workspaceId: string): Promise<WorkspaceInfo> {
@@ -188,8 +210,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     visits.set(workspaceId, list.slice(0, 40))
   }
 
+  /** Where the person has been, by workspace: back, forward and the recent places. */
+  const trails = new Map<string, Trail>()
+  function trailOf(workspaceId: string): Trail {
+    let trail = trails.get(workspaceId)
+    if (!trail) trails.set(workspaceId, (trail = new Trail()))
+    return trail
+  }
+
   function remember(entry: Opened): void {
     visit(entry.workspaceId, entry.path)
+    trailOf(entry.workspaceId).visit({ path: entry.path, line: entry.reveal?.line ?? 1 })
     const same = opened.findIndex((o) => o.workspaceId === entry.workspaceId && o.path === entry.path)
     if (same !== -1) opened.splice(same, 1)
     opened.unshift(entry)
@@ -304,65 +335,53 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
+  const previews = new Map<string, RenamePlan>()
+  let lastRename: { root: string; token: string; old: string; next: string; moved: string | null; revert: () => Promise<string | null> } | undefined
+  let applying = false
+  handle('rename.latest', async ({ workspaceId }) => {
+    const workspace = await workspaceFor(workspaceId)
+    if (!lastRename || lastRename.root !== workspace.root) return null
+    const { token, old, next, moved } = lastRename
+    return { token, old, next, moved }
+  })
+  handle('rename.undo', async ({ workspaceId, token }) => {
+    const workspace = await workspaceFor(workspaceId)
+    if (applying || !lastRename || lastRename.root !== workspace.root || lastRename.token !== token)
+      throw Error('Only the latest rename in this session can be undone')
+    applying = true
+    try {
+      const restored = await lastRename.revert()
+      lastRename = undefined
+      return { restored }
+    } finally { applying = false; forgetFiles(workspaceId, true) }
+  })
   handle('rename.preview', async ({ workspaceId, name }, { signal }) => {
     if (!validName(name)) throw hostError('invalid_params', 'Not a C# name')
     const workspace = await workspaceFor(workspaceId)
-    const config = await readConfig()
-    const { files: all } = await walkScripts(workspace.root, config, { signal })
-    const cs = all.filter((p) => p.toLowerCase().endsWith('.cs'))
-    const files: { path: string; count: number }[] = []
-    for (const path of cs) {
-      const text = await nodeDeps.read(nodePath.join(workspace.root, path))
-      if (text === null || !text.includes(name)) continue
-      const count = renameHits(text.split('\n'), name).length
-      if (count) files.push({ path, count })
-    }
-    return { files, total: files.reduce((n, f) => n + f.count, 0), file: fileOfType(cs, name) }
+    const walk = await walkScripts(workspace.root, await readConfig(), { signal })
+    if (walk.truncated) throw Error('Too many files for a safe preview')
+    const plan = await planRename(workspace.root, walk.files.filter(p => /\.cs$/i.test(p)), name, signal)
+    if (previews.size >= 6) previews.delete(previews.keys().next().value!)
+    previews.set(plan.token, plan)
+    const { token, files, skipped, total, file } = plan
+    return { token, files, skipped, total, file }
   })
 
-  handle('rename.apply', async ({ workspaceId, name, newName, renameFile }, { signal }) => {
-    if (!validName(name) || !validName(newName)) throw hostError('invalid_params', 'Not a C# name')
+  handle('rename.apply', async ({ workspaceId, name, newName, renameFile, token, selected, preserve }) => {
     const workspace = await workspaceFor(workspaceId)
-    const config = await readConfig()
-    const { files: all } = await walkScripts(workspace.root, config, { signal })
-    const cs = all.filter((p) => p.toLowerCase().endsWith('.cs'))
-    const target = renameFile ? fileOfType(cs, name) : null
-    const moved = target ? `${target.slice(0, target.length - name.length - 3)}${newName}.cs` : null
-    if (moved && (await stat(nodePath.join(workspace.root, moved)).then(() => true).catch(() => false))) {
-      throw hostError('exists', `${moved} already exists`)
+    const plan = previews.get(token)
+    if (!plan || plan.root !== workspace.root || plan.name !== name) throw Error('Reopen the rename preview')
+    if (applying) throw Error('Rename already in progress')
+    applying = true
+    try {
+      const { revert, ...result } = await applyRename(plan, newName, selected, renameFile, preserve)
+      lastRename = { root: workspace.root, token, old: name, next: newName, moved: result.renamed, revert }
+      previews.delete(token)
+      return result
+    } finally {
+      applying = false
+      forgetFiles(workspaceId, renameFile)
     }
-    let files = 0
-    let matches = 0
-    const failed: string[] = []
-    for (const path of cs) {
-      const full = nodePath.join(workspace.root, path)
-      const text = await nodeDeps.read(full)
-      if (text === null || !text.includes(name)) continue
-      const lines = text.split('\n')
-      const hits = renameHits(lines, name)
-      if (!hits.length) continue
-      try {
-        await writeFile(full, replaceHits(lines, hits, newName).join('\n'), 'utf8')
-        files++
-        matches += hits.length
-      } catch {
-        failed.push(path)
-      }
-    }
-    let renamed: string | null = null
-    if (target && moved) {
-      try {
-        await renamePath(nodePath.join(workspace.root, target), nodePath.join(workspace.root, moved))
-        // The .meta goes along: it holds the GUID prefabs and scenes refer to.
-        await renamePath(nodePath.join(workspace.root, `${target}.meta`), nodePath.join(workspace.root, `${moved}.meta`)).catch(() => undefined)
-        renamed = moved
-      } catch {
-        failed.push(target)
-      }
-    }
-    forgetFiles(workspaceId, !!renamed)
-    orca.log(`rename ${name} → ${newName}: ${matches} in ${files} files${renamed ? `, file ${renamed}` : ''}`)
-    return { files, matches, renamed, failed: failed.slice(0, 20) }
   })
 
   handle('search.replace', async (input, { signal }) => {
@@ -549,11 +568,79 @@ export default function activate(orca: OrcaWorkerApi): void {
     const reveal = latest && Date.now() - latest.at < REVEAL_FRESH_MS ? latest.reveal : null
     orca.log(`reader: ${path} (${ms} ms)`)
     visit(workspace.workspaceId, path)
+    if (/\.cs$/i.test(path)) {
+      if (tracked.size >= 100) tracked.delete(tracked.values().next().value!)
+      tracked.add(historyKey(workspace, path))
+      void capture(workspace, path).catch(historyFailed)
+    }
     return {
       location: { workspaceId: workspace.workspaceId, root: workspace.root, path, workspaceName: workspace.name },
       reveal,
       ms
     }
+  })
+
+  const tracked = new Set<string>()
+  /** Every version kept, by storage key; read once, then only written. */
+  let histories: Promise<Map<string, Snapshot[]>> | null = null
+  /** One write at a time: making room for one file changes the others. */
+  let historyQueue: Promise<unknown> = Promise.resolve()
+  function historyFailed(error: unknown): void {
+    orca.log(`history: not saved: ${(error as Error)?.message ?? error}`)
+  }
+  async function readHistories(): Promise<Map<string, Snapshot[]>> {
+    const store = new Map<string, Snapshot[]>()
+    for (const key of await orca.storage.keys()) {
+      if (key.startsWith('history.')) store.set(key, ((await orca.storage.get(key)) ?? []) as Snapshot[])
+    }
+    return store
+  }
+  function historyKey(w: WorkspaceInfo, path: string) {
+    return 'history.' + createHash('sha256').update(JSON.stringify([w.root, path])).digest('hex')
+  }
+  function capture(w: WorkspaceInfo, path: string, label = '', clear = false) {
+    const key = historyKey(w, path)
+    const task = historyQueue.then(async () => {
+      const enabled = (await orca.settings.get())?.readerLocalHistory !== false
+      histories ??= readHistories()
+      const store = await histories.catch((error) => {
+        histories = null
+        throw error
+      })
+      if (clear) {
+        await orca.storage.delete(key)
+        store.delete(key)
+        return { enabled, snapshots: [], tooLarge: false }
+      }
+      const snapshots = store.get(key) ?? []
+      if (!enabled) return { enabled, snapshots, tooLarge: false }
+      const full = await resolveInside(w.root, path)
+      if ((await stat(full)).size > 500000) return { enabled, snapshots, tooLarge: true }
+      const text = await nodeDeps.read(full)
+      if (text === null) throw Error('Cannot read version')
+      const next = addSnapshot(snapshots, text, label)
+      if (next === snapshots) return { enabled, snapshots, tooLarge: next[0]?.text !== text }
+      const planned = new Map(store).set(key, next)
+      // Room first, so that the new version fits.
+      for (const other of trimHistory(planned, key)) {
+        if (other === key) continue
+        const left = planned.get(other)!
+        if (left.length) await orca.storage.set(other, left)
+        else await orca.storage.delete(other)
+        if (left.length) store.set(other, left)
+        else store.delete(other)
+      }
+      const kept = planned.get(key)!
+      await orca.storage.set(key, kept)
+      store.set(key, kept)
+      return { enabled, snapshots: kept, tooLarge: false }
+    })
+    historyQueue = task.catch(() => undefined)
+    return task
+  }
+  handle('history.list', async ({ workspaceId, path, label, clear }) => {
+    if (!/\.cs$/i.test(path)) throw Error('History is available for C# scripts')
+    return capture(await openable(workspaceId, path), path, label, clear)
   })
 
   handle('reader.marks', async ({ workspaceId, path }, { signal }) => {
@@ -678,6 +765,56 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ...index, ms }
   })
 
+  handle('nav.visit', async ({ workspaceId, places, edit }) => {
+    const trail = trailOf(workspaceId)
+    for (const { path, line } of places) edit ? trail.touch({ path, line }) : trail.visit({ path, line })
+    return { ok: true }
+  })
+  handle('nav.go', async ({ workspaceId, delta, now }) => ({ place: trailOf(workspaceId).go(delta, now) }))
+  handle('nav.places', async ({ workspaceId }) => {
+    const workspace = await workspaceFor(workspaceId)
+    const texts = new Map<string, string[] | null>()
+    const places: { path: string; line: number; text: string }[] = []
+    for (const p of trailOf(workspaceId).recent) {
+      if (!texts.has(p.path)) {
+        const full = await resolveInside(workspace.root, p.path).catch(() => null)
+        const text = full ? await nodeDeps.read(full) : null
+        texts.set(p.path, text === null ? null : text.split(/\r?\n/))
+      }
+      const lines = texts.get(p.path)
+      if (!lines) continue // deleted or renamed
+      const line = Math.min(p.line, lines.length)
+      places.push({ path: p.path, line, text: lines[line - 1].trim().slice(0, 200) })
+    }
+    return { places }
+  })
+
+  handle('reader.code', async ({ workspaceId, path, line }) => {
+    const workspace = await openable(workspaceId, path)
+    const text = await nodeDeps.read(nodePath.join(workspace.root, path))
+    if (text === null) throw hostError('not_found', 'Cannot read the file')
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
+    const { start, end } = declarationBlock(lines, Math.max(1, Math.min(line, lines.length)))
+    return { start, lines: lines.slice(start - 1, end) }
+  })
+
+  handle('script.create', async ({ workspaceId, folder, name, kind }) => {
+    const bad = nameProblem(name) ?? (SCRIPT_KINDS.some((k) => k.value === kind) ? null : 'Unknown kind of script')
+    if (bad) throw hostError('invalid_params', bad)
+    const workspace = await workspaceFor(workspaceId)
+    const clean = folder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const dir = await resolveInside(workspace.root, clean || '.').catch(() => null)
+    const entries = dir ? await readdir(dir).catch(() => null) : null
+    if (!dir || !entries) throw hostError('not_found', `No such folder: ${clean}`)
+    const file = `${name}.cs`
+    if (entries.some((e) => e.toLowerCase() === file.toLowerCase())) throw hostError('invalid_params', `${file} already exists here`)
+    const beside = (await Promise.all(entries.filter((e) => /\.cs$/i.test(e)).slice(0, 20).map((e) => nodeDeps.read(nodePath.join(dir, e))))).filter((t): t is string => t !== null)
+    const windows = beside.filter((t) => t.includes('\r\n')).length * 2 > beside.length
+    await writeFile(nodePath.join(dir, file), scriptText(kind, name, commonNamespace(beside), windows ? '\r\n' : '\n'), { flag: 'wx' })
+    forgetFiles(workspaceId, true)
+    return { path: clean ? `${clean}/${file}` : file }
+  })
+
   handle('project.recent', async ({ workspaceId }) => ({ paths: visits.get(workspaceId) ?? [] }))
 
   handle('reader.hunk', async ({ workspaceId, path, line }, { signal }) => {
@@ -798,7 +935,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.refs
     const running = unityBuilding.get(workspace.workspaceId)
     if (running) return running
-    const build = (async () => {
+    const build: Promise<Map<string, Map<string, number>>> = (async () => {
       const started = Date.now()
       const config = await readConfig()
       const { files } = await walkScripts(workspace.root, { ...config, extensions: UNITY_ASSET_EXTENSIONS }, { signal, limit: 100_000 })
@@ -815,29 +952,81 @@ export default function activate(orca: OrcaWorkerApi): void {
           }
         })
       }
-      if (!signal?.aborted) unityIndexes.set(workspace.workspaceId, { at: Date.now(), refs })
       orca.log(`unity index: ${files.length} assets, ${refs.size} scripts used, ${Date.now() - started} ms`)
       return refs
     })()
     unityBuilding.set(workspace.workspaceId, build)
     try {
-      return await build
+      const refs = await build
+      if (!signal?.aborted && unityBuilding.get(workspace.workspaceId) === build) unityIndexes.set(workspace.workspaceId, { at: Date.now(), refs })
+      return refs
     } finally {
-      unityBuilding.delete(workspace.workspaceId)
+      if (unityBuilding.get(workspace.workspaceId) === build) unityBuilding.delete(workspace.workspaceId)
     }
   }
 
-  handle('unity.uses', async ({ workspaceId, path }) => {
+  handle('unity.uses', async ({ workspaceId, path }, { signal }) => {
     const started = Date.now()
     const workspace = await openable(workspaceId, path)
-    const meta = await nodeDeps.read(nodePath.join(workspace.root, `${path}.meta`))
+    const metadata = await resolveInside(workspace.root, path + '.meta').catch(() => null)
+    const meta = metadata ? await nodeDeps.read(metadata) : null
     const guid = meta === null ? null : metaGuid(meta)
-    if (!guid) return { guid: null, uses: [], ms: Date.now() - started }
+    if (!guid) return { guid: null, uses: [], details: [], partial: false, ms: Date.now() - started }
     // Not tied to the reader's signal: the index serves every later file too.
     const refs = await unityIndexOf(workspace)
     const uses: UnityUse[] = [...(refs.get(guid) ?? new Map<string, number>())].map(([p, count]) => ({ path: p, count, kind: useKind(p) }))
     uses.sort((a, b) => a.kind.localeCompare(b.kind) || a.path.localeCompare(b.path))
-    return { guid, uses, ms: Date.now() - started }
+    const details: Binding[] = []
+    let size = 0, partial = false
+    assets: for (const use of uses) {
+      signal.throwIfAborted()
+      const full = await resolveInside(workspace.root, use.path).catch(() => null)
+      const yaml = full ? await nodeDeps.read(full) : null
+      if (yaml === null) { partial = true; continue }
+      for (const row of bindings(yaml, guid, use.path)) {
+        size += Buffer.byteLength(JSON.stringify(row)) + 1
+        if (size > 600000) { partial = true; break assets }
+        details.push(row)
+      }
+    }
+    return { guid, uses, details, partial, ms: Date.now() - started }
+  })
+
+  /** Asset GUID → file name, per workspace. Dropped when a .meta changes. */
+  const assetNames = new Map<string, { at: number; names: Promise<Map<string, string>> }>()
+  function assetNamesOf(workspace: WorkspaceInfo): Promise<Map<string, string>> {
+    const id = workspace.workspaceId
+    const cached = assetNames.get(id)
+    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.names
+    const names = (async () => {
+      const started = Date.now()
+      const found = new Map<string, string>()
+      // '' takes every file but the .meta files themselves.
+      const { files } = await walkScripts(workspace.root, { ...(await readConfig()), extensions: [''] }, { limit: 100_000 })
+      const assets = files.filter((p) => /(^|\/)(Assets|Packages)\//i.test(p))
+      for (let start = 0; start < assets.length; start += 32) {
+        await Promise.all(assets.slice(start, start + 32).map(async (p) => {
+          const meta = await nodeDeps.read(nodePath.join(workspace.root, p + '.meta'))
+          const guid = meta === null ? null : metaGuid(meta)
+          if (guid) found.set(guid, nodePath.posix.basename(p).replace(/(?!^)\.[^.]+$/, ''))
+        }))
+      }
+      orca.log(`asset names: ${found.size} in ${Date.now() - started} ms`)
+      return found
+    })()
+    const entry = { at: Date.now(), names }
+    assetNames.set(id, entry)
+    names.catch(() => {
+      if (assetNames.get(id) === entry) assetNames.delete(id)
+    })
+    return names
+  }
+
+  handle('unity.names', async ({ workspaceId, guids }) => {
+    const known = await assetNamesOf(await workspaceFor(workspaceId))
+    const names: Record<string, string> = {}
+    for (const guid of guids.slice(0, 5000)) if (known.has(guid)) names[guid] = known.get(guid)!
+    return { names }
   })
 
   // ---------------------------------------------------------------- Unity: errors from the Editor.log
@@ -1210,6 +1399,56 @@ export default function activate(orca: OrcaWorkerApi): void {
     const r = sha ? await gitops.commitDiff(cwd, sha, file.path, signal) : await gitops.workDiff(cwd, file, staged === true, signal)
     return 'error' in r ? { text: '', truncated: false, error: r.error } : { ...r, error: null }
   })
+
+  // ---------------------------------------------------------------- checkpoints and the review
+
+  /** One at a time: a checkpoint is named by its moment and restoring makes one first. */
+  let checkQueue: Promise<unknown> = Promise.resolve()
+  function queued<T>(work: () => Promise<T>): Promise<T> {
+    const task = checkQueue.then(work)
+    checkQueue = task.catch(() => undefined)
+    return task
+  }
+
+  handle('check.list', async ({ workspaceId, repo }, { signal }) => {
+    const { cwd } = await repoCwd(workspaceId, repo, signal)
+    const r = await checkpoints.listCheckpoints(cwd, signal)
+    return 'error' in r ? { items: [], error: r.error } : { items: r, error: null }
+  })
+  handle('check.create', ({ workspaceId, repo, path, label }) => queued(async () => {
+    const { repos } = await gitRepos(workspaceId)
+    const holds = path ? repos.filter((r) => r.key && path.startsWith(`${r.key}/`)).sort((a, b) => b.key.length - a.key.length)[0] : undefined
+    const found = holds ?? repos.find((r) => r.key === repo) ?? repos[0]
+    if (!found) return { id: null, skipped: 0, error: 'Checkpoints need a Git repository' }
+    const started = Date.now()
+    const r = await checkpoints.createCheckpoint(found.cwd, label)
+    orca.log(`checkpoint: ${'error' in r ? r.error : 'kept'}, ${Date.now() - started} ms`)
+    if ('error' in r) return { id: null, skipped: 0, error: r.error }
+    orca.panels.post('checkpoints.changed', { workspaceId })
+    return { ...r, error: null }
+  }))
+  handle('check.delete', ({ workspaceId, repo, id }) => queued(async () => {
+    const r = await checkpoints.deleteCheckpoint((await repoCwd(workspaceId, repo)).cwd, id)
+    return { error: 'error' in r ? r.error : null }
+  }))
+  handle('check.compare', async ({ workspaceId, repo, id }, { signal }) => {
+    const r = await checkpoints.compare((await repoCwd(workspaceId, repo, signal)).cwd, id, signal)
+    return 'error' in r ? { files: [], skipped: 0, error: r.error } : { ...r, error: null }
+  })
+  handle('check.file', async ({ workspaceId, repo, id, path }, { signal }) => {
+    const r = await checkpoints.compareFile((await repoCwd(workspaceId, repo, signal)).cwd, id, path, signal)
+    return 'error' in r ? { hunks: [], binary: false, error: r.error } : { ...r, error: null }
+  })
+  handle('check.restore', ({ workspaceId, repo, id, paths }) => queued(async () => {
+    const r = await checkpoints.restoreFiles((await repoCwd(workspaceId, repo)).cwd, id, paths)
+    gitTouched(workspaceId)
+    return 'error' in r ? { restored: 0, deleted: 0, error: r.error } : { ...r, error: null }
+  }))
+  handle('check.undoHunk', ({ workspaceId, repo, id, path, hunk }) => queued(async () => {
+    const r = await checkpoints.undoHunk((await repoCwd(workspaceId, repo)).cwd, id, path, hunk)
+    gitTouched(workspaceId)
+    return { error: 'error' in r ? r.error : null }
+  }))
 
   // ---------------------------------------------------------------- changes against HEAD
 

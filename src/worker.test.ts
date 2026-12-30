@@ -343,6 +343,109 @@ test('search.replace rewrites matches in scripts only, keeping line endings', as
   }
 })
 
+test('worker exposes saved Inspector values, local events and disk snapshots', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-inspector-'))
+  try {
+    const guid = 'a'.repeat(32)
+    const file = path.join(base, 'Player.cs')
+    await fs.writeFile(file, 'class Player {}')
+    await fs.writeFile(file + '.meta', 'guid: ' + guid + '\n')
+    await fs.writeFile(path.join(base, 'Item.prefab'), [
+      '--- !u!114 &1', 'MonoBehaviour:', '  m_Script: {fileID: 11500000, guid: ' + guid + ', type: 3}',
+      '  hp: 100', '  onHit:', '    m_PersistentCalls:', '      m_Calls:', '      - m_Target: {fileID: 1}', '        m_MethodName: Hit'
+    ].join('\n'))
+    const host = mockHost({      results: {
+        'workspace.readContext': { workspaceId: ID, branch: 'main', displayName: 'game', terminals: [] },
+        'workspace.list': { workspaces: [row({ path: base })], truncated: false }
+      }    })
+    const worker = await mountWorker(main, { host })
+    try {
+      const input = { workspaceId: ID, path: 'Player.cs' }
+      const result = await worker.request('unity.uses', input)
+      assert.deepEqual(result.details.map(d => [d.name, d.value]), [['hp', '100'], ['Hit', 'onHit']])
+      await worker.request('history.list', { ...input, label: 'start' })
+      await fs.writeFile(file, 'class Player { int hp; }')
+      const history = await worker.request('history.list', input)
+      assert.equal(history.snapshots[1].label, 'start')
+      assert.equal(history.snapshots[0].text, 'class Player { int hp; }')
+      assert.equal((await worker.request('history.list', { ...input, clear: true })).snapshots.length, 0)
+    } finally { await worker.deactivate() }
+  } finally { await fs.rm(base, { recursive: true, force: true }) }
+})
+
+test('a saved scene keeps the script caches, names assets and tells the readers it holds no code', async () => {
+  const { base, host } = await project()
+  try {
+    const guid = 'c'.repeat(32)
+    await fs.writeFile(path.join(base, 'Assets', 'Coin.png'), 'x')
+    await fs.writeFile(path.join(base, 'Assets', 'Coin.png.meta'), `guid: ${guid}\n`)
+    const worker = await mountWorker(main, { host })
+    await worker.request('workspace.resolve', { workspaceId: null })
+    assert.deepEqual((await worker.request('unity.names', { workspaceId: ID, guids: [guid, 'd'.repeat(32)] })).names, { [guid]: 'Coin' })
+    await new Promise((r) => setTimeout(r, 100))
+    const wait = async (path: string) => {
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 100))
+        const found = worker.posts.find((p) => p.event === 'project.changed' && (p.payload as { paths: string[] }).paths.includes(path))
+        if (found) return found.payload as { assets?: boolean }
+      }
+      throw Error('no change for ' + path)
+    }
+    await fs.writeFile(path.join(base, 'Assets', 'Main.unity'), 'x')
+    assert.equal((await wait('Assets/Main.unity')).assets, true)
+    await fs.writeFile(path.join(base, 'Assets', 'Late.cs'), 'class Late {}')
+    assert.equal((await wait('Assets/Late.cs')).assets, false)
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('new scripts, checkpoints and back / forward through the worker', async () => {
+  const { base, host } = await project()
+  try {
+    const worker = await mountWorker(main, { host })
+    const made = await worker.request('script.create', { workspaceId: ID, folder: 'Assets', name: 'Enemy', kind: 'class' })
+    assert.equal(made.path, 'Assets/Enemy.cs')
+    assert.match(await fs.readFile(path.join(base, 'Assets', 'Enemy.cs'), 'utf8'), /public class Enemy/)
+    for (const bad of [{ folder: 'Assets', name: 'enemy' }, { folder: '../', name: 'Out' }, { folder: 'Nope', name: 'X' }, { folder: 'Assets', name: 'a b' }]) {
+      await assert.rejects(worker.request('script.create', { workspaceId: ID, kind: 'class', ...bad }))
+    }
+    const peek = await worker.request('reader.code', { workspaceId: ID, path: 'Assets/Enemy.cs', line: 1 })
+    assert.deepEqual([peek.start, peek.lines.length], [1, 3])
+
+    await worker.request('nav.visit', { workspaceId: ID, places: [{ path: 'Assets/Enemy.cs', line: 1 }, { path: 'Assets/Скрипты/Player.cs', line: 1 }, { path: 'Gone.cs', line: 1 }] })
+    assert.deepEqual((await worker.request('nav.places', { workspaceId: ID })).places.map((p) => p.path), ['Assets/Скрипты/Player.cs', 'Assets/Enemy.cs'])
+    assert.deepEqual((await worker.request('nav.go', { workspaceId: ID, delta: -1, now: { path: 'Gone.cs', line: 1 } })).place, { path: 'Assets/Скрипты/Player.cs', line: 1 })
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('history keeps all files within its share of the storage', async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-history-'))
+  try {
+    const host = mockHost({ results: {
+      'workspace.readContext': { workspaceId: ID, branch: 'main', displayName: 'game', terminals: [] },
+      'workspace.list': { workspaces: [row({ path: base })], truncated: false }
+    } })
+    const worker = await mountWorker(main, { host })
+    const sizes: number[] = []
+    for (let i = 0; i < 6; i++) {
+      await fs.writeFile(path.join(base, `F${i}.cs`), String(i).repeat(450_000))
+      await worker.request('history.list', { workspaceId: ID, path: `F${i}.cs` })
+    }
+    for (let i = 0; i < 6; i++) sizes.push((await worker.request('history.list', { workspaceId: ID, path: `F${i}.cs` })).snapshots.length)
+    // Reading the first files again records them again and drops others; every file asked for has its version.
+    assert.deepEqual(sizes, [1, 1, 1, 1, 1, 1])
+    assert.ok(Buffer.byteLength(JSON.stringify(host.data().storage)) < 2_100_000)
+    await worker.deactivate()
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
 test('rename.apply renames code uses and the script with its .meta', async () => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'mini-ide-rename-'))
   try {
@@ -360,11 +463,15 @@ test('rename.apply renames code uses and the script with its .meta', async () =>
     const preview = await worker.request('rename.preview', { workspaceId: ID, name: 'Hero' })
     assert.equal(preview.total, 2)
     assert.equal(preview.file, 'Assets/Game/Hero.cs')
-    const r = await worker.request('rename.apply', { workspaceId: ID, name: 'Hero', newName: 'Player', renameFile: true })
+    const r = await worker.request('rename.apply', { workspaceId: ID, name: 'Hero', newName: 'Player', renameFile: true, token: preview.token, selected: [0, 1] })
     assert.deepEqual(r, { files: 2, matches: 2, renamed: 'Assets/Game/Player.cs', failed: [] })
     assert.equal(await fs.readFile(path.join(base, 'Assets', 'Game', 'Player.cs'), 'utf8'), 'public class Player { } // Hero\n')
     assert.equal(await fs.readFile(path.join(base, 'Assets', 'Game', 'Player.cs.meta'), 'utf8'), 'guid: 1\n')
+    const latest = await worker.request('rename.latest', { workspaceId: ID })
+    assert.equal(latest?.token, preview.token)
     assert.equal(await fs.readFile(path.join(base, 'Assets', 'Use.cs'), 'utf8'), 'Player h; string s = "Hero";\n')
+    await worker.request('rename.undo', { workspaceId: ID, token: preview.token })
+    assert.equal(await fs.readFile(path.join(base, 'Assets', 'Game', 'Hero.cs.meta'), 'utf8'), 'guid: 1\n')
     await worker.deactivate()
   } finally {
     await fs.rm(base, { recursive: true, force: true })

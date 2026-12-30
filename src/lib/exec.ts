@@ -70,13 +70,15 @@ export type RunOptions = {
   maxBuffer?: number
   /** Extra environment variables for the program. */
   env?: Record<string, string>
+  /** What the program reads on its standard input. */
+  input?: string
 }
 
 /** Runs an absolute program with separate arguments and no shell. Never rejects. */
 export function runFile(file: string, args: readonly string[], options: RunOptions = {}): Promise<RunResult> {
   const started = Date.now()
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       file,
       args,
       {
@@ -97,6 +99,11 @@ export function runFile(file: string, args: readonly string[], options: RunOptio
         resolve({ code, stdout: String(stdout), stderr: String(stderr), ms: Date.now() - started })
       }
     )
+    if (options.input !== undefined) {
+      // A program that ends early closes the pipe; its exit code tells the rest.
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(options.input)
+    }
   })
 }
 

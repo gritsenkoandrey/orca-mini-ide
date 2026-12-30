@@ -9,7 +9,9 @@ import { findAll, indentLevels, indentUnit, matchBracket, nearest, replaceHits, 
 import { matchedIndices, rank } from '../src/lib/fuzzy'
 import { languageOfPath, type Language } from '../src/lib/languages'
 import { diffLines, hunkAt, marksOf, type Hunk } from '../src/lib/diff'
+import type { Binding } from '../src/lib/inspector'
 import { usesSummary, type Problem, type UnityUse } from '../src/lib/unity'
+import { declarationBlock } from '../src/lib/csharp'
 import { accessOf, isPrivateHere, fileIcon, iconEl, svg, symbolIcon, type Access, type IconName } from './icons'
 import type { Point } from './selection'
 import { installDecor, type DecorOption } from './decorview'
@@ -61,6 +63,9 @@ export type Navigation = {
   searchProject(): void
   /** Opens "go to line" (Ctrl+G). */
   goToLine(): void
+  eventCount(name: string): number
+  /** Blocks of the file as it is now. */
+  folds(): readonly Fold[]
   /** The class and members around a line, outermost first. */
   scopeAt(line: number): CsSymbol[]
   /** Where the person last clicked or jumped. */
@@ -215,6 +220,16 @@ export const NAVIGATION_CSS = `
   .find .count { min-width: 70px; text-align: center; color: var(--reader-muted); font-size: 11px; }
   .picker { position: fixed; top: 38px; left: 50%; transform: translateX(-50%); width: min(640px, 92vw); z-index: 7; display: none; flex-direction: column;
     background: var(--reader-pop); color: var(--reader-fg); border: 1px solid var(--reader-border); border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.5); overflow: hidden; }
+  .peekpop { position: fixed; z-index: 8; left: 48px; right: 24px; display: none; flex-direction: column; border-radius: 8px; overflow: hidden; outline: none;
+    background: var(--reader-pop); color: var(--reader-fg); border: 1px solid var(--reader-accent); box-shadow: 0 8px 24px #0006; }
+  .peekpop.open { display: flex; }
+  .peekpop .head { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 12px; font: 11px var(--orca-font-sans, system-ui); color: var(--reader-muted); border-bottom: 1px solid var(--reader-border); }
+  .peekpop .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--reader-fg); }
+  .peekpop button { display: inline-flex; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; padding: 3px 6px; cursor: pointer; }
+  .peekpop button:hover { background: var(--reader-sel); color: var(--reader-fg); }
+  .peekpop pre { margin: 0; display: flex; max-height: min(46vh, 380px); overflow: auto; background: var(--reader-bg); font-family: var(--reader-font); font-size: var(--reader-size); line-height: 1.5; user-select: text; }
+  .peekpop .nums { flex: none; position: sticky; left: 0; padding: 6px 10px; text-align: right; color: var(--reader-ln); background: var(--reader-bg); white-space: pre; user-select: none; }
+  .peekpop code { padding: 6px 12px 6px 0; font: inherit; white-space: pre; }
   .picker.open { display: flex; animation: drop-in .12s ease-out; }
   .picker .title { padding: 8px 12px 2px; color: var(--reader-muted); font-size: 11px; display: flex; align-items: center; gap: 6px; }
   .picker.busy .title::after { content: ''; width: 9px; height: 9px; border: 2px solid var(--reader-muted); border-top-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
@@ -269,11 +284,12 @@ export function installNavigation(ctx: ReaderContext): Navigation {
   let marks: ReaderMarks | null = null
   let marksTimer: ReturnType<typeof setTimeout> | undefined
   let caret: Point | null = null
+  /** Places in a file outside any project; the worker keeps the others. */
   const back: number[] = []
   let folds: Fold[] = []
   const folded = new Set<number>()
   let firstDocument = true
-  type VisionItem = { line: number; parts: { text: string; title?: string; usages?: string; icon?: IconName; avatar?: string; unity?: boolean }[] }
+  type VisionItem = { line: number; parts: { text: string; title?: string; usages?: string; icon?: IconName; avatar?: string; unity?: boolean; bindings?: Binding[] }[] }
   let vision: VisionItem[] = []
   let visionTimer: ReturnType<typeof setTimeout> | undefined
   let visionToken = 0
@@ -630,13 +646,50 @@ export function installNavigation(ctx: ReaderContext): Navigation {
   })
   picker.addEventListener('focusout', () => setTimeout(() => !picker.contains(document.activeElement) && closePicker(), 100))
 
+  /** Remembers where a jump started (and ended, in this file) for Alt+←/→. */
+  function visited(...lines: number[]): void {
+    const loc = ctx.location()
+    if (loc) void orca.plugin.request('nav.visit', { workspaceId: loc.workspaceId, places: lines.map((line) => ({ path: loc.path, line })) }).catch(() => undefined)
+  }
+
   function jumpLocal(line: number): void {
-    if (caret) back.push(caret.line)
-    else if (ctx.lines().length) back.push(1)
+    const from = caret?.line ?? 1
+    if (ctx.location()) visited(from, line)
+    else if (ctx.lines().length) back.push(from)
+    land(line)
+  }
+
+  function land(line: number): void {
     caret = { line, col: 0 }
     ctx.reveal(line)
     showBracket()
     scheduleRuler()
+  }
+
+  /** Alt+← and Alt+→, through all files of the project. */
+  async function travel(delta: -1 | 1): Promise<void> {
+    const loc = ctx.location()
+    if (!loc) {
+      const line = delta === -1 ? back.pop() : undefined
+      if (line) land(line)
+      return
+    }
+    const { place } = await orca.plugin.request('nav.go', { workspaceId: loc.workspaceId, delta, now: { path: loc.path, line: caret?.line ?? 1 } })
+    if (!place) ctx.toast(delta === -1 ? 'No earlier place' : 'No later place')
+    else if (place.path === loc.path) land(Math.min(place.line, ctx.lines().length))
+    else await orca.plugin.request('file.openAt', { workspaceId: loc.workspaceId, path: place.path, line: place.line, column: 1 })
+  }
+
+  async function openPlaces(): Promise<void> {
+    const loc = ctx.location()
+    if (!loc) return ctx.toast('File not found in the project')
+    const { places } = await orca.plugin.request('nav.places', { workspaceId: loc.workspaceId })
+    const others = places.filter((p) => p.path !== loc.path || Math.abs(p.line - (caret?.line ?? 1)) >= 5)
+    if (!others.length) return ctx.toast('No recent places yet')
+    openPicker('Recent places', others.map((p) => ({
+      label: p.text || '(empty line)', detail: `${fileName(p.path)} · ${folderOf(p.path)}`, code: true, line: p.line,
+      filter: `${p.path} ${p.text}`, path: p.path, run: () => void openFile(p.path, p.line)
+    })))
   }
 
   function openStructure(): void {
@@ -694,6 +747,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       if (line) jumpLocal(line)
       return
     }
+    visited(caret?.line ?? 1)
     try {
       if (line) await orca.plugin.request('file.openAt', { workspaceId: loc.workspaceId, path, line, column: 1 })
       else await orca.plugin.request('file.open', { workspaceId: loc.workspaceId, path })
@@ -848,6 +902,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       return
     }
     if (!loc) return
+    visited(caret?.line ?? 1)
     try {
       const answer = await orca.plugin.request('file.openAt', { workspaceId: loc.workspaceId, path: d.path, line: d.line, column: d.column })
       if (!answer.opened) ctx.toast(`Could not open ${d.path}`)
@@ -926,6 +981,120 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       ctx.toast((error as Error).message)
     }
   }
+
+  // ------------------------------------------------------------ peek at a declaration (Alt+F12)
+
+  const peekPop = document.createElement('div')
+  peekPop.className = 'peekpop'
+  peekPop.tabIndex = -1
+  document.body.append(peekPop)
+  let peekToken = 0
+
+  function closePeek(): void {
+    peekToken++
+    if (!peekPop.classList.contains('open')) return
+    peekPop.classList.remove('open')
+    ctx.scrollBox.focus({ preventScroll: true })
+  }
+
+  /** The declaration of the name at a place in a window over the code, without leaving the file. */
+  async function peekDeclaration(at: Point): Promise<void> {
+    if (!isCsharp()) return ctx.toast(`Peek works in C# files; this is ${ctx.language().name}`)
+    const w = wordAt(ctx.lines()[at.line - 1] ?? '', at.col)
+    if (!w || KEYWORDS.has(w.word)) return ctx.toast('Put the caret on a name')
+    const loc = ctx.location()
+    const token = ++peekToken
+    const asType = isTypePosition(code[at.line - 1] ?? '', w.start, w.word)
+    const near = declarationsOf(w.word, symbols).filter((s) => s.kind !== 'namespace' && (!asType || TYPE_KINDS.has(s.kind)))
+    type Found = { path: string | null; line: number }
+    let found: Found[] = near.map((s) => ({ path: null, line: s.line }))
+    if (!found.length && loc) {
+      try {
+        const { declarations } = await orca.plugin.request('reader.declarations', { workspaceId: loc.workspaceId, name: w.word })
+        const types = declarations.filter((d) => TYPE_KINDS.has(d.kind as SymbolKind))
+        found = (types.length ? types : declarations).slice(0, 50).map((d) => ({ path: d.path, line: d.line }))
+      } catch (error) {
+        return ctx.toast((error as Error).message)
+      }
+    }
+    if (token !== peekToken) return
+    if (!found.length) return ctx.toast(`${w.word} is not declared in the project's scripts: probably Unity, .NET or a local variable`)
+    let index = 0
+    const show = async (): Promise<void> => {
+      const mine = ++peekToken
+      const { path, line } = found[index]
+      let start: number
+      let lines: string[]
+      try {
+        if (path === null || path === loc?.path) {
+          const block = declarationBlock(ctx.lines(), line)
+          start = block.start
+          lines = ctx.lines().slice(block.start - 1, block.end)
+        } else ({ start, lines } = await orca.plugin.request('reader.code', { workspaceId: loc!.workspaceId, path, line }))
+      } catch (error) {
+        return ctx.toast((error as Error).message)
+      }
+      if (mine !== peekToken) return
+      const head = document.createElement('div')
+      head.className = 'head'
+      const where = document.createElement('span')
+      where.className = 'where'
+      where.textContent = `${path ?? 'this file'}:${line}`
+      const button = (icon: IconName, title: string, run: () => void) => {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.title = title
+        b.append(iconEl(icon, 13))
+        b.addEventListener('click', run)
+        return b
+      }
+      const move = (by: number) => {
+        index = (index + by + found.length) % found.length
+        void show()
+      }
+      const open = () => {
+        closePeek()
+        if (path === null || !loc) jumpLocal(line)
+        else void openFile(path, line)
+      }
+      head.append(where)
+      if (found.length > 1) head.append(`${index + 1} of ${found.length}`, button('up', 'Previous (←)', () => move(-1)), button('down', 'Next (→)', () => move(1)))
+      const go = document.createElement('button')
+      go.type = 'button'
+      go.textContent = 'Open'
+      go.title = 'Open (Enter)'
+      go.addEventListener('click', open)
+      head.append(go, button('close', 'Close (Esc)', closePeek))
+      const pre = document.createElement('pre')
+      const nums = document.createElement('div')
+      nums.className = 'nums'
+      nums.textContent = lines.map((_, i) => start + i).join('\n')
+      const body = document.createElement('code')
+      body.append(ctx.colorize(lines.join('\n')))
+      pre.append(nums, body)
+      peekPop.replaceChildren(head, pre)
+      peekPop.onkeydown = (e) => {
+        if (e.key === 'Escape') closePeek()
+        else if (e.key === 'Enter' || e.key === 'F12') open()
+        else if (found.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) move(e.key === 'ArrowLeft' ? -1 : 1)
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') pre.scrollTop += e.key === 'ArrowDown' ? 40 : -40
+        else if (e.ctrlKey || e.metaKey) return // copying a piece of it
+        else return e.stopPropagation()
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      peekPop.classList.add('open')
+      const row = ctx.lineDiv(at.line)?.getBoundingClientRect()
+      const height = peekPop.offsetHeight
+      const below = (row?.bottom ?? 60) + 4
+      peekPop.style.top = `${below + height <= window.innerHeight - 8 ? below : Math.max(8, (row?.top ?? 60) - height - 4)}px`
+      peekPop.focus({ preventScroll: true })
+    }
+    await show()
+  }
+  document.addEventListener('mousedown', (e) => {
+    if (!peekPop.contains(e.target as Node)) closePeek()
+  })
 
   // ------------------------------------------------------------ usages
 
@@ -1175,11 +1344,21 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       cv.append(pad)
       for (const part of item.parts) {
         const span = document.createElement('span')
-        span.className = part.usages || part.unity ? 'part link' : 'part'
+        span.className = part.usages || part.unity || part.bindings ? 'part link' : 'part'
         if (part.icon) span.append(iconEl(part.icon, 11))
         if (part.avatar) span.append(avatarOf(part.avatar))
         span.append(part.text)
         if (part.title) span.title = part.title
+        if (part.bindings) {
+          const rows = part.bindings
+          span.addEventListener('mousedown', e => {
+            e.preventDefault()
+            openPicker(rows[0].name + (unityUses?.partial ? ' · partial results' : ''), rows.map(r => ({
+              label: r.value + ' · ' + r.object, detail: r.path + ':' + r.line, glyph: FILE_GLYPH,
+              filter: [r.value, r.object, r.path].join(' '), run: () => void openFile(r.path, r.line)
+            })), 0, rows.length > 6)
+          })
+        }
         if (part.unity) {
           span.addEventListener('mousedown', (e) => {
             e.preventDefault()
@@ -1636,9 +1815,11 @@ export function installNavigation(ctx: ReaderContext): Navigation {
 
   // ------------------------------------------------------------ Unity: prefabs and scenes using this script
 
-  let unityUses: { path: string; uses: UnityUse[] } | null = null
+  let unityRequest = 0
+  let unityUses: { path: string; uses: UnityUse[]; details: Binding[]; partial: boolean } | null = null
 
   async function refreshUnity(): Promise<void> {
+    const request = ++unityRequest
     const loc = ctx.location()
     if (!loc || !isCsharp() || !ctx.visionEnabled()) {
       unityUses = null
@@ -1646,12 +1827,24 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     }
     try {
       const answer = await orca.plugin.request('unity.uses', { workspaceId: loc.workspaceId, path: loc.path })
-      if (ctx.location()?.path !== loc.path) return
-      unityUses = answer.guid ? { path: loc.path, uses: answer.uses } : null
+      if (request !== unityRequest || ctx.location()?.path !== loc.path) return
+      unityUses = answer.guid ? { path: loc.path, uses: answer.uses, details: answer.details, partial: answer.partial } : null
       drawVision()
+      void nameAssets(request, loc.workspaceId)
     } catch {
-      unityUses = null
+      if (request === unityRequest) unityUses = null
     }
+  }
+
+  /** Fields that point to assets get the assets' names; finding them reads .meta files, so later. */
+  async function nameAssets(request: number, workspaceId: string): Promise<void> {
+    const rows = unityUses?.details.filter((d) => d.asset) ?? []
+    if (!rows.length) return
+    const guids = [...new Set(rows.map((d) => d.asset!.guid))]
+    const answer = await orca.plugin.request('unity.names', { workspaceId, guids }).catch(() => null)
+    if (!answer || request !== unityRequest) return
+    for (const row of rows) row.value = answer.names[row.asset!.guid] ?? row.value
+    drawVision()
   }
 
   /** The type a Unity script file is about: the one named like the file, else the first class. */
@@ -1663,8 +1856,30 @@ export function installNavigation(ctx: ReaderContext): Navigation {
   function withUnity(items: VisionItem[]): VisionItem[] {
     const loc = ctx.location()
     const type = mainType()
-    if (!unityUses || !loc || unityUses.path !== loc.path || !type) return items
+    if (!ctx.visionEnabled() || !unityUses || !loc || unityUses.path !== loc.path || !type) return items
     const uses = unityUses.uses
+    const index = new Map<string, Binding[]>()
+    for (const row of unityUses.details) {
+      const key = row.kind + ':' + row.name
+      if (!index.has(key)) index.set(key, [])
+      index.get(key)!.push(row)
+    }
+    const byLine = new Map(items.map(item => [item.line, item]))
+    const end = folds.find(f => f.start === type.line && f.kind === 'type')?.end
+    for (const symbol of symbols) {
+      if (symbol.depth !== type.depth + 1 || symbol.line <= type.line) continue
+      if (end && symbol.line > end) continue
+      const rows = index.get(symbol.kind + ':' + symbol.name)
+      if (!rows) continue
+      const values = new Set(rows.map(r => r.asset ? r.asset.guid + r.asset.id : r.value))
+      const text = symbol.kind === 'field'
+        ? 'Inspector: ' + (values.size === 1 ? rows[0].value.slice(0, 60) : values.size + ' values')
+        : rows.length + (rows.length === 1 ? ' Unity Event' : ' Unity Events')
+      const existing = byLine.get(symbol.line)
+      const hint = { text: text + (unityUses.partial ? ' …' : ''), bindings: rows, title: 'Saved Unity YAML · click for locations' }
+      byLine.set(symbol.line, { line: symbol.line, parts: [hint, ...(existing?.parts ?? [])] })
+    }
+    items = [...byLine.values()]
     let part: VisionItem['parts'][number] | null = null
     if (uses.length) {
       part = { text: usesSummary(uses), icon: 'cube', title: 'Prefabs, scenes and assets with this script, by its GUID. Click for the list', unity: true }
@@ -2132,11 +2347,13 @@ export function installNavigation(ctx: ReaderContext): Navigation {
   ctx.scrollBox.addEventListener('scroll', hideDiff)
 
   // Files changed on disk: marks, hints and the "go to" list may be out of date.
-  orca.plugin.on('project.changed', ({ workspaceId, paths, git }) => {
+  orca.plugin.on('project.changed', ({ workspaceId, paths, git, assets }) => {
     const loc = ctx.location()
     if (!loc || loc.workspaceId !== workspaceId) return
-    goIndex = null
     if (git) refreshMarks(200)
+    if (paths.some(p => /\.(unity|prefab|asset|cs\.meta)$/i.test(p))) void refreshUnity()
+    if (assets) return
+    goIndex = null
     refreshHier(1500)
     refreshVision(1200)
   })
@@ -2204,6 +2421,10 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     setCaret(p) {
       caret = p
     },
+    eventCount(name) {
+      return unityUses?.details.filter(d => d.kind === 'method' && d.name === name).length ?? 0
+    },
+    folds: () => folds,
     scopeAt(line) {
       return folds
         .filter((f) => (f.kind === 'type' || f.kind === 'member') && f.start <= line && line <= f.end)
@@ -2220,6 +2441,8 @@ export function installNavigation(ctx: ReaderContext): Navigation {
         void openGoTo(e.shiftKey)
       } else if (ctrl && !e.shiftKey && !e.altKey && e.code === 'KeyE') {
         void openRecent().catch((error: Error) => ctx.toast(error.message))
+      } else if (e.altKey && !ctrl && !e.shiftKey && e.code === 'KeyE') {
+        void openPlaces().catch((error: Error) => ctx.toast(error.message))
       } else if (ctrl && !e.shiftKey && !e.altKey && e.code === 'KeyG') {
         openGoToLine()
       } else if (ctrl && !e.shiftKey && !e.altKey && e.code === 'KeyF') {
@@ -2250,6 +2473,8 @@ export function installNavigation(ctx: ReaderContext): Navigation {
         openStructure()
       } else if ((e.key === 'F12' && e.shiftKey && !ctrl) || (e.key === 'F7' && e.altKey)) {
         if (caret) usagesAt(caret)
+      } else if (e.key === 'F12' && e.altKey && !ctrl) {
+        if (caret) void peekDeclaration(caret)
       } else if (e.key === 'F12' && !ctrl) {
         if (caret) void goToDeclaration(caret)
       } else if (e.key === 'F7' && !ctrl && !e.altKey) {
@@ -2259,10 +2484,8 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       } else if (e.key === 'F3') {
         if (!find.classList.contains('open')) openFind()
         else step(e.shiftKey)
-      } else if (e.altKey && e.key === 'ArrowLeft' && back.length) {
-        const line = back.pop()!
-        caret = { line, col: 0 }
-        ctx.reveal(line)
+      } else if (e.altKey && !ctrl && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        void travel(e.key === 'ArrowLeft' ? -1 : 1).catch((error: Error) => ctx.toast(error.message))
       } else if (e.key === 'Escape' && find.classList.contains('open')) {
         closeFind()
       } else if (e.key === 'Escape' && diffOn) {

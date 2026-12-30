@@ -139,9 +139,12 @@ declare module 'orca' {
     'reader.reveal': { workspaceId: string; path: string; line: number; column?: number }
     /**
      * Saved scripts changed on disk (an agent, Unity, another editor). `structure`: files were
-     * added, removed or renamed; `git`: the repository changed (a commit, a checkout).
+     * added, removed or renamed; `git`: the repository changed (a commit, a checkout);
+     * `assets`: only scenes, prefabs, assets or script .meta files changed, no code.
      */
-    'project.changed': { workspaceId: string; paths: string[]; structure: boolean; git: boolean }
+    'project.changed': { workspaceId: string; paths: string[]; structure: boolean; git: boolean; assets?: boolean }
+    /** A checkpoint was made from a Reader. */
+    'checkpoints.changed': { workspaceId: string }
     /** Unity's Editor.log changed: compile errors or exceptions may be new. */
     'unity.changed': Record<string, never>
   }
@@ -155,6 +158,33 @@ declare module 'orca' {
       /** `workspaceId`: the workspace focused in the reader's window, tried first. */
       input: { hash: string; length: number; workspaceId?: string | null }
       output: { location: ReaderLocation | null; reveal: ReaderReveal | null; ms: number }
+    }
+    /** Places jumped from and to, for Alt+←/→ and the recent places; `edit`: only worked there. */
+    'nav.visit': { input: { workspaceId: string; places: { path: string; line: number }[]; edit?: boolean }; output: { ok: boolean } }
+    /** One step back or forward from `now`; null when there is none. */
+    'nav.go': { input: { workspaceId: string; delta: -1 | 1; now: { path: string; line: number } }; output: { place: { path: string; line: number } | null } }
+    'nav.places': { input: { workspaceId: string }; output: { places: { path: string; line: number; text: string }[] } }
+    /** The whole declaration at a line of a saved file, for a peek. */
+    'reader.code': { input: { workspaceId: string; path: string; line: number }; output: { start: number; lines: string[] } }
+    /** Writes a new C# script from a template; never over an existing file. */
+    'script.create': {
+      input: { workspaceId: string; folder: string; name: string; kind: import('./lib/newscript').ScriptKind }
+      output: { path: string }
+    }
+    /** Checkpoints of a repository, newest first. `repo` as in the Git view. */
+    'check.list': { input: { workspaceId: string; repo: string }; output: { items: import('./lib/checkpoints').Checkpoint[]; error: string | null } }
+    /** `path`: a project file whose repository is meant, for the Reader. */
+    'check.create': { input: { workspaceId: string; repo?: string; path?: string; label: string }; output: { id: string | null; skipped: number; error: string | null } }
+    'check.delete': { input: { workspaceId: string; repo: string; id: string }; output: { error: string | null } }
+    /** What changed since a checkpoint, or since the last commit for `id: null`. */
+    'check.compare': { input: { workspaceId: string; repo: string; id: string | null }; output: { files: import('./lib/checkpoints').ReviewFile[]; skipped: number; error: string | null } }
+    'check.file': { input: { workspaceId: string; repo: string; id: string | null; path: string }; output: { hunks: string[]; binary: boolean; error: string | null } }
+    /** Both keep an automatic checkpoint first. */
+    'check.restore': { input: { workspaceId: string; repo: string; id: string | null; paths: string[] }; output: { restored: number; deleted: number; error: string | null } }
+    'check.undoHunk': { input: { workspaceId: string; repo: string; id: string | null; path: string; hunk: string }; output: { error: string | null } }
+    'history.list': {
+      input: { workspaceId: string; path: string; clear?: boolean; label?: string }
+      output: { snapshots: import('./lib/history').Snapshot[]; enabled: boolean; tooLarge: boolean }
     }
     /** Changed lines of a saved project file against HEAD. Read-only; no marks without Git. */
     'reader.marks': { input: { workspaceId: string; path: string }; output: ReaderMarks }
@@ -200,7 +230,9 @@ declare module 'orca' {
     /** The project's current Git branch, for the reader's status bar; null without Git or when detached. */
     'reader.branch': { input: { workspaceId: string }; output: { branch: string | null } }
     /** Prefabs, scenes and assets that use a script, by the GUID in its .meta. */
-    'unity.uses': { input: { workspaceId: string; path: string }; output: { guid: string | null; uses: UnityUse[]; ms: number } }
+    'unity.uses': { input: { workspaceId: string; path: string }; output: { guid: string | null; uses: UnityUse[]; details: import('./lib/inspector').Binding[]; partial: boolean; ms: number } }
+    /** File names of assets by GUID, from their .meta files. Unknown GUIDs are left out. */
+    'unity.names': { input: { workspaceId: string; guids: string[] }; output: { names: Record<string, string> } }
     /**
      * Compile errors, warnings and exceptions from Unity's Editor.log since the latest compile.
      * `matches: false` when the log belongs to another project (then no problems).
@@ -296,14 +328,14 @@ declare module 'orca' {
     /** What renaming a C# name would change: matches per script, and the script named after it. */
     'rename.preview': {
       input: { workspaceId: string; name: string }
-      output: { files: { path: string; count: number }[]; total: number; file: string | null }
+      output: Pick<import('./lib/renamePlan').RenamePlan, 'token' | 'files' | 'skipped' | 'total' | 'file'>
     }
-    /**
-     * Renames a C# name in every script on disk (code only, whole words) and, with `renameFile`,
-     * the script named after it together with its `.meta`, so Unity keeps the GUID.
-     */
+    /** Undo is limited to the last successful rename in this worker. */
+    'rename.latest': { input: { workspaceId: string }; output: { token: string; old: string; next: string; moved: string | null } | null }
+    'rename.undo': { input: { workspaceId: string; token: string }; output: { restored: string | null } }
+    /** Apply selected preview matches and optionally move the script with its Unity metadata. */
     'rename.apply': {
-      input: { workspaceId: string; name: string; newName: string; renameFile: boolean }
+      input: { workspaceId: string; name: string; newName: string; renameFile: boolean; token: string; selected: number[]; preserve?: boolean }
       output: { files: number; matches: number; renamed: string | null; failed: string[] }
     }
     'search.replace': {

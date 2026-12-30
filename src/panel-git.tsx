@@ -3,16 +3,19 @@
 // file shows its diff under the list. Everything that writes runs on a button press only;
 // discarding asks first.
 import { atom, Badge, Button, Callout, CodeView, IconButton, plugin, read, Row, Select, set, Spinner, Stack, Text, Textarea, Tree, type TreeItem } from 'orca'
+import { reviewChanged, reviewReset, reviewShown, ReviewView, setupReview } from './panel-review'
 import type { Commit, GitFile, RepoStatus, SyncAction } from './lib/gitops'
 
 type ViewAnswer = { repos: { key: string; label: string }[]; repo: string | null; status: RepoStatus | null; prefix: string | null; error: string | null }
 type Diff = { title: string; file: GitFile; sha?: string; staged?: boolean; text: string; truncated: boolean; error: string | null }
 
+type Tab = 'changes' | 'review' | 'history'
+
 const PAGE = 50
 
 const answer = atom<ViewAnswer | null>(null)
 const repoKey = atom<string>('git.repo', '', { persist: 'workspace' })
-const tab = atom<'changes' | 'history'>('git.tab', 'changes', { persist: 'workspace' })
+const tab = atom<Tab>('git.tab', 'changes', { persist: 'workspace' })
 const message = atom<string>('')
 const busy = atom<string | null>(null)
 const notice = atom<{ tone: 'danger' | 'success'; text: string } | null>(null)
@@ -35,6 +38,7 @@ export function setupGit(options: { workspace(): string | null; open(path: strin
   workspaceOf = options.workspace
   openPath = options.open
   onChanged = options.changed
+  setupReview({ ids, open: openInProject, signal: options.signal })
   const timer = setInterval(() => {
     if (active) void refreshGit()
   }, 4000)
@@ -44,6 +48,7 @@ export function setupGit(options: { workspace(): string | null; open(path: strin
 /** The Git view became visible (or hidden): load it now and keep it fresh while it shows. */
 export function gitShown(shown: boolean): void {
   active = shown
+  reviewShown(shown && read(tab) === 'review')
   if (shown) {
     void refreshGit()
     if (read(tab) === 'history') void loadHistory(true)
@@ -53,6 +58,7 @@ export function gitShown(shown: boolean): void {
 /** Something changed on disk or in .git: reload (the Git button shows the count). */
 export function gitChanged(): void {
   void refreshGit()
+  reviewChanged()
 }
 
 function ids(): { workspaceId: string; repo: string } | null {
@@ -65,6 +71,7 @@ export async function refreshGit(): Promise<void> {
   if (!workspaceId) return
   if (workspaceId !== shownFor) {
     shownFor = workspaceId
+    reviewReset()
     set(answer, null)
     set(diff, null)
     set(selected, null)
@@ -76,7 +83,11 @@ export async function refreshGit(): Promise<void> {
   }
   try {
     const a = await plugin.request('git.view', { workspaceId, repo: read(repoKey) }, { timeoutMs: 30_000 })
-    if (workspaceOf() === workspaceId) set(answer, a)
+    if (workspaceOf() === workspaceId) {
+      const first = !read(answer)
+      set(answer, a)
+      if (first) reviewChanged()
+    }
   } catch (error) {
     if (workspaceOf() === workspaceId) set(answer, { repos: [], repo: null, status: null, prefix: null, error: (error as Error).message })
   }
@@ -249,7 +260,11 @@ function BranchBar({ a }: { a: ViewAnswer }) {
             set(selected, null)
             set(commits, [])
             set(commitFiles, {})
-            void refreshGit().then(() => (read(tab) === 'history' ? loadHistory(true) : undefined))
+            reviewReset()
+            void refreshGit().then(() => {
+              reviewChanged()
+              return read(tab) === 'history' ? loadHistory(true) : undefined
+            })
           }}
         />
       ) : null}
@@ -273,6 +288,9 @@ function BranchBar({ a }: { a: ViewAnswer }) {
         <Button size="sm" variant={read(tab) === 'changes' ? 'solid' : 'ghost'} icon="edit" onPress={() => switchTab('changes')}>
           {`Changes · ${gitCount() ?? 0}`}
         </Button>
+        <Button size="sm" variant={read(tab) === 'review' ? 'solid' : 'ghost'} icon="check" tooltip="Go through all changes since the last commit or a checkpoint" onPress={() => switchTab('review')}>
+          Review
+        </Button>
         <Button size="sm" variant={read(tab) === 'history' ? 'solid' : 'ghost'} icon="calendar" onPress={() => switchTab('history')}>
           History
         </Button>
@@ -281,8 +299,9 @@ function BranchBar({ a }: { a: ViewAnswer }) {
   )
 }
 
-function switchTab(next: 'changes' | 'history'): void {
+function switchTab(next: Tab): void {
   set(tab, next)
+  reviewShown(next === 'review')
   set(diff, null)
   set(selected, null)
   if (next === 'history') void loadHistory(true)
@@ -534,7 +553,7 @@ export function GitView() {
           {a.error}
         </Callout>
       ) : null}
-      {a.status ? read(tab) === 'changes' ? <ChangesView s={a.status} /> : <HistoryView /> : null}
+      {a.status ? read(tab) === 'changes' ? <ChangesView s={a.status} /> : read(tab) === 'review' ? <ReviewView /> : <HistoryView /> : null}
       <DiffView />
     </Stack>
   )

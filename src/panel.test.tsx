@@ -52,6 +52,62 @@ test('shows the focused project tree and follows a switch', async () => {
   await view.unmount()
 })
 
+test('the review keeps, undoes and restores files against a checkpoint', async () => {
+  const calls: [string, any][] = []
+  const files = [
+    { path: 'Assets/A.cs', kind: 'M', added: 1, removed: 1, binary: false, stamp: '1' },
+    { path: 'Assets/New.cs', kind: 'A', added: 3, removed: 0, binary: false, stamp: '2' }
+  ]
+  const note = (name: string, answer: unknown) => (input: unknown) => {
+    calls.push([name, input])
+    return answer
+  }
+  const view = await mount(panel, { host: host({
+    'git.view': () => ({ repos: [{ key: '', label: 'Alpha' }], repo: '', prefix: '', error: null, status: { branch: 'main', upstream: null, ahead: 0, behind: 0, initial: false, gone: false, staged: [], unstaged: [] } }),
+    'check.list': () => ({ items: [{ id: '100', at: 100, label: 'before', auto: false }], error: null }),
+    'check.compare': note('compare', { files, skipped: 0, error: null }),
+    'check.file': note('file', { hunks: ['@@ -1 +1 @@\n-a\n+b\n'], binary: false, error: null }),
+    'check.create': note('create', { id: '100', skipped: 0, error: null }),
+    'check.undoHunk': note('undo', { error: null }),
+    'check.restore': note('restore', { restored: 0, deleted: 1, error: null })
+  }) })
+  await view.emit('workspace.changed', context('a'))
+  await view.select(TABS, 'git')
+  await view.press({ type: 'Button', text: 'Review' })
+  assert.equal(calls[0][1].id, null)
+  await view.press({ type: 'Button', text: 'Checkpoint' })
+  assert.equal(calls[calls.length - 1][1].id, '100')
+  await view.selectItem({ type: 'Tree', label: 'Files to review' }, 'Assets/A.cs')
+  await view.press({ type: 'Button', text: 'Undo this change' })
+  assert.equal(calls.find((c) => c[0] === 'undo')![1].hunk, '@@ -1 +1 @@\n-a\n+b\n')
+  await view.press({ type: 'Button', text: 'Keep, next' })
+  assert.ok(view.find({ text: 'New.cs' }))
+  await view.press({ type: 'Button', text: 'Delete file' })
+  assert.equal(calls.some((c) => c[0] === 'restore'), false)
+  await view.press({ type: 'Button', text: 'Restore' })
+  assert.deepEqual(calls.find((c) => c[0] === 'restore')![1].paths, ['Assets/New.cs'])
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+test('a new script is made in the folder shown and opened', async () => {
+  let made: any
+  let opened = ''
+  const view = await mount(panel, { host: host({
+    'script.create': (input: any) => ((made = input), { path: `${input.folder}/${input.name}.cs` }),
+    'file.open': ({ path }: { path: string }) => ((opened = path), { opened: true })
+  }) })
+  await view.emit('workspace.changed', context('a'))
+  await view.press({ label: 'New script' })
+  await view.type({ type: 'Input', label: 'Script name' }, 'Enemy')
+  await view.press({ type: 'Button', text: 'Create' })
+  assert.deepEqual([made.folder, made.name, made.kind, opened], ['Assets/Scripts', 'Enemy', 'behaviour', 'Assets/Scripts/Enemy.cs'])
+  assert.equal(view.find({ type: 'Button', text: 'Create' }), null)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
 test('expanding folders keeps them open per workspace and a click opens the file', async () => {
   const view = await mount(panel, { host: host({ 'file.open': () => ({ opened: true }) }) })
   await view.emit('workspace.changed', context('a'))

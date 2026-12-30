@@ -8,10 +8,14 @@ import type { JsonValue } from 'orca'
 import { installNavigation, NAVIGATION_CSS } from './navigate'
 import type { DecorOption } from './decorview'
 import { installUnityBar, UNITY_BAR_CSS } from './unitybar'
+import { postfix } from '../src/lib/postfix'
 import { installRename, RENAME_CSS } from './rename'
 import { installComplete, COMPLETE_CSS } from './complete'
 import { insertionOf, wordsOf } from '../src/lib/completion'
-import { codeOnly } from '../src/lib/csharp'
+import { actions, aiActionsDialog, historyDialog, ACTION_CSS } from './actions'
+import { DEFAULT_AI_ACTIONS, fillPrompt, parseAiActions } from '../src/lib/aiactions'
+import { expandSelection } from './smartselect'
+import { codeOnly, declarationHead, outline, foldRanges, wordAt } from '../src/lib/csharp'
 import { expandTemplate, loopVariable, shiftRanges, templatesAt, type Range as TextRange } from '../src/lib/templates'
 import { KEYWORD_SAMPLE, keywordStyles, pullParens, putParensBack, repairKeywords, type KeywordStyles } from './keywords'
 import { kindOf, type TypeKind } from '../src/lib/typekinds'
@@ -177,6 +181,8 @@ style.textContent = `
     background: var(--reader-pop); color: var(--reader-fg); box-shadow: 0 8px 24px rgba(0,0,0,.28); }
   .bar .card:focus-within { border-color: var(--reader-accent); }
   .bar .row { display: flex; align-items: center; gap: 6px; }
+  .bar .first { display: flex; align-items: center; gap: 4px; flex: none; color: var(--reader-muted); font-size: 11px; cursor: pointer; }
+  .bar .first input { margin: 0; }
   .bar .chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
   .bar .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 2px 2px 5px; border-radius: 6px; border: 1px solid var(--reader-border);
     background: var(--reader-bg); font-family: var(--reader-font); font-size: 11px; color: var(--reader-fg); max-width: 100%; cursor: default; }
@@ -234,10 +240,12 @@ style.textContent = `
   #toast.open { display: flex; animation: pop-in .14s ease-out; }
   #toast .ic { color: var(--reader-accent); }
 `
-style.textContent += NAVIGATION_CSS + UNITY_BAR_CSS + RENAME_CSS + COMPLETE_CSS
+style.textContent += NAVIGATION_CSS + UNITY_BAR_CSS + RENAME_CSS + COMPLETE_CSS + ACTION_CSS
 document.head.append(style)
 
 const SHORTCUTS: [string, string][] = [
+  ['Alt+Enter', 'Quick Actions · Local History'],
+  ['.null / .log + Tab', 'C# postfix templates'],
   ['Shift Shift · Ctrl+N', 'Go to type, member or file'],
   ['Ctrl+Shift+N', 'Go to file'],
   ['Ctrl+E', 'Recent files'],
@@ -247,7 +255,10 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+click', 'Field: usages, class or method: declaration'],
   ['Shift+F12 · Alt+F7', 'Find usages'],
   ['Ctrl+Alt+B', 'Inheritors and implementations'],
-  ['Alt+←', 'Back'],
+  ['Alt+← · Alt+→', 'Back / forward, across files'],
+  ['Alt+E', 'Recent places'],
+  ['Alt+F12', 'Peek at the declaration here'],
+  ['Shift+Alt+→ · Shift+Alt+←', 'Select more / less by meaning'],
   ['Ctrl+F12', 'File structure'],
   ['Ctrl+L', 'Add selection to chat'],
   ['Ctrl+Shift+[ · ]', 'Fold / unfold block'],
@@ -276,6 +287,7 @@ document.body.innerHTML = `
       <span class="sep"></span>
       <button class="ib" id="search" type="button" title="Find in project (Ctrl+Shift+F)">${svg('search', 15)}</button>
       <button class="ib" id="goto" type="button" title="Go to type, member or file (Shift twice, Ctrl+N)">${svg('goto', 15)}</button>
+      <button class="ib" id="actions" type="button" title="Quick Actions · Local History (Alt+Enter)">${svg('zap', 15)}</button>
       <button class="ib" id="structure" type="button" title="File structure (Ctrl+F12)">${svg('structure', 15)}</button>
       <span class="sep"></span>
       <button class="ib" id="smaller" type="button" title="Smaller text (Ctrl+−, Ctrl+wheel)">${svg('zoomOut', 15)}</button>
@@ -292,6 +304,7 @@ document.body.innerHTML = `
       <textarea id="question" rows="2" maxlength="${QUESTION_MAX}" placeholder="Ask the agent about this code (optional) · Ctrl+Enter to send · Esc to cancel"></textarea>
       <div class="row">
         <label class="agent" title="Chat">${svg('bot', 14)}<select id="chat"></select></label>
+        <label class="first" title="Before sending, keep every file of the repository as it is now. Compare or restore in Scripts → Git → Review"><input type="checkbox" id="checkFirst">Checkpoint first</label>
         <span class="note grow" id="note"></span>
         <button id="cancel" class="ghost" type="button" title="Cancel (Esc)">Cancel</button>
         <button id="send" class="send" type="button" title="Send (Ctrl+Enter)">${svg('send', 16)}</button>
@@ -326,6 +339,17 @@ const chipsBox = $<HTMLDivElement>('chips')
 const chatSelect = $<HTMLSelectElement>('chat')
 const question = $<HTMLTextAreaElement>('question')
 const note = $<HTMLSpanElement>('note')
+const checkFirst = $<HTMLInputElement>('checkFirst')
+const CHECK_FIRST_KEY = 'checkpointFirst'
+const AI_ACTIONS_KEY = 'aiActions'
+let aiText = DEFAULT_AI_ACTIONS
+async function readChatChoices(): Promise<void> {
+  const [first, own] = await Promise.all([CHECK_FIRST_KEY, AI_ACTIONS_KEY].map((k) => orca.storage.get(k).catch(() => null)))
+  checkFirst.checked = first === true
+  aiText = typeof own === 'string' ? own : DEFAULT_AI_ACTIONS
+}
+void readChatChoices()
+checkFirst.addEventListener('change', () => void orca.storage.set(CHECK_FIRST_KEY, checkFirst.checked).catch(() => undefined))
 const sendButton = $<HTMLButtonElement>('send')
 const toast = $<HTMLDivElement>('toast')
 
@@ -779,8 +803,15 @@ async function send(): Promise<void> {
   if (!fragments.length || !id || sendButton.disabled) return
   const text = snippetsMessage(fragments, question.value)
   sendButton.disabled = true
-  setNote(id.startsWith(NEW_CHAT) ? 'Starting a new chat…' : 'Sending…', false)
   try {
+    if (checkFirst.checked) {
+      const loc = state.location
+      if (!loc) throw new Error('File not found in the project: no checkpoint. Uncheck it to send anyway')
+      setNote('Making a checkpoint…', false)
+      const made = await orca.plugin.request('check.create', { workspaceId: loc.workspaceId, path: loc.path, label: `Before: ${question.value.trim() || loc.path.split('/').pop()}` }, { timeoutMs: 120_000 })
+      if (made.error) throw new Error(`No checkpoint, nothing sent: ${made.error}`)
+    }
+    setNote(id.startsWith(NEW_CHAT) ? 'Starting a new chat…' : 'Sending…', false)
     if (id.startsWith(NEW_CHAT)) {
       const loc = state.location
       if (!loc) throw new Error('File not found in the project: nowhere to start a chat')
@@ -925,7 +956,7 @@ const rename = installRename({
   lineTop: (line) => lineDiv(line)?.getBoundingClientRect().top ?? null,
   toast: showToast,
   dirty: () => dirty,
-  flush: () => flushEdits()
+  eventCount: name => nav.eventCount(name)
 })
 const unityBar = installUnityBar({ headerSlot: $('navSlot'), statusSlot: $('statusSlot'), location: () => state.location, toast: showToast })
 $<HTMLButtonElement>('goto').addEventListener('click', () => nav.goTo())
@@ -1035,7 +1066,94 @@ question.addEventListener('keydown', (e) => {
     void send()
   }
 })
+$('actions').addEventListener('click', quickActions)
+async function quickActions(): Promise<void> {
+  if (!state.lines.length) return
+  completer.close()
+  const loc = state.location
+  const lines = state.lines
+  const at = sel.head
+  const cs = state.language.id === 'csharp'
+  const symbols = cs ? outline(lines) : []
+  const symbol = symbols.find(s => s.line === at.line)
+  const line = lines[at.line - 1]
+  const indent = /^\s*/.exec(line)![0]
+  const items: [string, () => void][] = []
+  function edit(next: string[], caret: Point = at) {
+    if (state.lines !== lines) return showToast('Document changed. Reopen Quick Actions.')
+    if (editable()) commit(next, te.caretAt(te.clamp(next, caret)), 'action')
+  }
+  function change(label: string, replacement: string) {
+    items.push([label, () => {
+      const next = [...lines]
+      const rows = replacement.split('\n')
+      next.splice(at.line - 1, 1, ...rows)
+      edit(next, { line: at.line + rows.length - 1, col: at.col })
+    }])
+  }
+  if (symbol?.kind === 'field') {
+    const attributes = declarationHead(codeOnly(lines), symbol.line, symbol.col)
+    if (!/\b(static|const|readonly|SerializeField|SerializeReference|NonSerialized|public)\b/.test(attributes))
+      change('Add [SerializeField]', indent + '[UnityEngine.SerializeField]\n' + line)
+    if (!/\b(const|readonly|volatile|SerializeField|SerializeReference)\b/.test(attributes) && /^\s*private\s+/.test(line))
+      change('Make readonly', line.replace(/\bprivate\s+/, 'private readonly '))
+    if (/^\s*(private|public)\s+/.test(line)) {
+      const access = /^\s*private/.test(line) ? 'public' : 'private'
+      change('Make ' + access, line.replace(/\b(private|public)\b/, access))
+    }
+  }
+  if (symbol && ['method', 'class', 'property'].includes(symbol.kind) && !lines[at.line - 2]?.trimStart().startsWith('///'))
+    change('Add XML summary', indent + '/// <summary>\n' + indent + '/// \n' + indent + '/// </summary>\n' + line)
+  let [a, b] = te.ordered(sel)
+  let from = a.line, to = b.line
+  if (to > from && !b.col) to--
+  if (te.isEmpty(sel) && cs) {
+    const scope = foldRanges(lines, symbols).find(f => f.kind === 'member' && f.start <= at.line && at.line <= f.end)
+    if (scope) { from = scope.start; to = scope.end }
+  } else if (cs && !te.isEmpty(sel)) {
+    items.push(['Surround lines with try/catch', () => {
+      const pad = /^\s*/.exec(lines[from - 1])![0]
+      const unit = indentUnitOf()
+      const next = [...lines]
+      next.splice(from - 1, to - from + 1, pad + 'try', pad + '{', ...lines.slice(from - 1, to).map(s => unit + s),
+        pad + '}', pad + 'catch (System.Exception)', pad + '{', pad + unit + 'throw;', pad + '}')
+      edit(next)
+    }])
+  }
+  if (cs && wordAt(line, at.col)) {
+    items.push(['Peek at the declaration', () => { nav.setCaret(at); nav.onKey(new KeyboardEvent('keydown', { key: 'F12', altKey: true })) }])
+    items.push(['Find usages', () => { nav.setCaret(at); nav.onKey(new KeyboardEvent('keydown', { key: 'F12', shiftKey: true })) }])
+    items.push(['Rename…', () => rename.open()])
+  }
+  if (loc && /\.cs$/i.test(loc.path)) items.push(['Local History…', () => historyDialog(loc, lines, next => edit(next))])
+  const about = { name: wordAt(line, at.col)?.word ?? '', file: loc?.path ?? '', lines: from + '–' + to }
+  for (const { title, prompt } of parseAiActions(aiText))
+    items.push(['AI: ' + title + ' · ' + about.lines + '…', () => void askAgent(from, to, fillPrompt(prompt, about))])
+  items.push(['Edit AI actions…', () => aiActionsDialog(aiText, text => {
+    aiText = text
+    orca.storage.set(AI_ACTIONS_KEY, text).catch((e: Error) => showToast('Not saved: ' + e.message))
+  })])
+  if (loc && cs) {
+    const undo = await orca.plugin.request('rename.latest', { workspaceId: loc.workspaceId }).catch(() => null)
+    if (state.lines !== lines || state.location !== loc) return
+    if (undo?.token) items.push(['Undo rename ' + undo.old + ' → ' + undo.next, async () => {
+      if (dirty) return showToast('Save this file first')
+      try {
+        const { restored } = await orca.plugin.request('rename.undo', { workspaceId: loc.workspaceId, token: undo.token })
+        showToast('Rename undone')
+        if (restored && undo.moved === loc.path) await orca.plugin.request('file.openAt', { workspaceId: loc.workspaceId, path: restored, line: at.line })
+      } catch (e) { showToast(String(e)) }
+    }])
+  }
+  actions(items)
+}
+
 document.addEventListener('keydown', (e) => {
+  if (e.altKey && e.key === 'Enter' && !e.ctrlKey && editingTarget(e)) {
+    e.preventDefault()
+    quickActions()
+    return
+  }
   if ((e.key === 'F2' || (e.key === 'F6' && e.shiftKey)) && !e.ctrlKey && !e.altKey && !(e.target as HTMLElement).closest?.('input, textarea, select')) {
     e.preventDefault()
     rename.open()
@@ -1100,7 +1218,8 @@ orca.settings.onDidChange(async (change) => {
   if (change.key === 'readerCodeVision' || change.key === 'readerBracketColors' || change.key === 'readerColorSwatches') {
     await readSettings()
     nav.onDocument()
-    if (change.key !== 'readerCodeVision') void render(true)
+    if (change.key === 'readerCodeVision') nav.onLocation()
+    else void render(true)
     return
   }
   if (change.key !== 'readerTheme' && change.key !== 'readerFontSize') return
@@ -1108,7 +1227,8 @@ orca.settings.onDidChange(async (change) => {
   applyLook()
   if (change.key === 'readerTheme') void render(true)
 })
-orca.plugin.on('project.changed', ({ workspaceId }) => {
+orca.plugin.on('project.changed', ({ workspaceId, assets }) => {
+  if (assets) return
   // A type may have been added or renamed: its color comes from the project's declarations.
   if (workspaceId !== state.location?.workspaceId) return
   typesOf = null
@@ -1116,6 +1236,7 @@ orca.plugin.on('project.changed', ({ workspaceId }) => {
 })
 orca.storage.onDidChange((change) => {
   if (change.key === FRAGMENTS_KEY) void readFragments()
+  else if (change.key === CHECK_FIRST_KEY || change.key === AI_ACTIONS_KEY) void readChatChoices()
 })
 orca.plugin.on('reader.reveal', (payload) => {
   const loc = state.location
@@ -1209,6 +1330,7 @@ function editable(): boolean {
   return false
 }
 
+let placeTimer: ReturnType<typeof setTimeout> | undefined
 /** An edit by the person: undo history, then the new text. */
 function commit(lines: string[], next: Sel, kind: string): void {
   const now = Date.now()
@@ -1222,6 +1344,11 @@ function commit(lines: string[], next: Sel, kind: string): void {
   dirty = true
   lastEdit = { kind, at: now, line: next.head.line }
   setLines(lines, next)
+  clearTimeout(placeTimer)
+  placeTimer = setTimeout(() => {
+    const loc = state.location
+    if (loc) void orca.plugin.request('nav.visit', { workspaceId: loc.workspaceId, places: [{ path: loc.path, line: sel.head.line }], edit: true }).catch(() => undefined)
+  }, 1500)
 }
 
 function setLines(lines: string[], next: Sel): void {
@@ -1595,6 +1722,9 @@ const completer = installComplete({
     if (inText()) return []
     const code = codeOnly(state.lines)[sel.head.line - 1] ?? ''
     const from = sel.head.col - word.length
+    const before = code.slice(0, from)
+    const raw = state.lines[sel.head.line - 1]
+    if (before.endsWith('.') && raw.slice(0, from) === before && !raw.slice(sel.head.col).trim()) return postfix(before)
     // Outside any type, `using` is the directive.
     const outside = !nav.scopeAt(sel.head.line).length
     return templatesAt(code.slice(0, from)).filter((t) => !outside || t.name !== 'using')
@@ -1606,6 +1736,7 @@ const completer = installComplete({
     const start = { line: head.line, col: head.col - prefix.length }
     fill = null
     if (item.template) {
+      start.col -= item.template.receiver ?? 0
       const code = codeOnly(state.lines)
       const type = [...nav.scopeAt(head.line)].reverse().find((s) => ['class', 'struct', 'record'].includes(s.kind))
       const { text, stops } = expandTemplate(item.template, {
@@ -1653,10 +1784,28 @@ function editKey(e: KeyboardEvent): boolean {
   return true
 }
 
+const sameSel = (a: Sel | undefined, b: Sel) => !!a && te.textOf(state.lines, a) === te.textOf(state.lines, b) &&
+  te.ordered(a)[0].line === te.ordered(b)[0].line && te.ordered(a)[0].col === te.ordered(b)[0].col
+/** The selections smart selection went through, the present one last, to step back. */
+let grown: Sel[] = []
+function smartSelect(more: boolean): void {
+  if (!sameSel(grown[grown.length - 1], sel)) grown = [sel]
+  if (more) {
+    const cLike = state.language.cLike
+    const next = expandSelection(state.lines, cLike ? codeOnly(state.lines) : state.lines, nav.folds(), sel)
+    if (!next) return
+    grown.push(next)
+  } else if (grown.length > 1) grown.pop()
+  sel = grown[grown.length - 1]
+  goalCol = null
+  // The page's own scrolling follows the head, the end of a block: stay where the reader looks.
+  drawSelection(false)
+}
+
 /** Typing, deleting, moving the caret and selecting in the code. True when the key was used. */
 function editKeyInner(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement
-  if (t.closest?.('input, textarea, select, .bar, .picker, .find') || document.querySelector('.picker.open')) return false
+  if (t.closest?.('input, textarea, select, .bar, .picker, .find, dialog, .renpop') || document.querySelector('.picker.open')) return false
   if (!state.lines.length) return false
   const ctrl = e.ctrlKey || e.metaKey
   const altGr = e.getModifierState?.('AltGraph')
@@ -1713,6 +1862,10 @@ function editKeyInner(e: KeyboardEvent): boolean {
     if (!editable()) return true
     const r = te.moveLines(lines, sel, e.key === 'ArrowDown')
     if (r) commit(r.lines, r.sel, 'move')
+    return true
+  }
+  if (e.altKey && shift && !ctrl && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+    smartSelect(e.key === 'ArrowRight')
     return true
   }
   if (e.altKey) return false
@@ -1778,7 +1931,7 @@ function editKeyInner(e: KeyboardEvent): boolean {
 
 function editingTarget(e: Event): boolean {
   const t = e.target as HTMLElement
-  return !t.closest?.('input, textarea, select, .bar, .picker, .find') && !!state.lines.length
+  return !t.closest?.('input, textarea, select, .bar, .picker, .find, dialog, .renpop') && !!state.lines.length
 }
 
 document.addEventListener('copy', (e) => {

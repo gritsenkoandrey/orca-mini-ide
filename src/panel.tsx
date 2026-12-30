@@ -30,6 +30,7 @@ import { ancestorKeys, buildIndex, fileKey, filePathOf, flatten, toItems, type D
 import { ChangedList, MAX_COLORED_ROWS } from './panel-changes'
 import type { GitAnswer, TextSearchAnswer, ToolsInfo, WorkspaceAnswer } from './protocol'
 import { GitView, gitChanged, gitCount, gitShown, refreshGit, setupGit } from './panel-git'
+import { NewScript, toggleNewScript } from './panel-newscript'
 import { ConsoleView, ErrorsView, UnityBar, errorCount, pollUnity, setupUnity, unityEditor, view } from './panel-unity'
 
 type Loaded = { state: 'loading' } | { state: 'ready'; answer: WorkspaceAnswer } | { state: 'error'; message: string }
@@ -628,6 +629,9 @@ export function setup(ctx: PanelContext): void {
       if (structure) void loadTree(workspaceId)
     })
   )
+  ctx.subscriptions.push(plugin.on('checkpoints.changed', ({ workspaceId }) => {
+    if (workspaceId === currentWorkspaceId()) gitChanged()
+  }))
   // New extensions or excluded folders change both the tree and which changes count.
   ctx.subscriptions.push(
     settings.onDidChange(() => {
@@ -1092,6 +1096,15 @@ function ProjectName() {
   )
 }
 
+/** Where a new script most likely goes: beside the file last opened, else the usual folder. */
+function newScriptFolder(): string {
+  const t = read(tree)
+  const files = t.state === 'ready' ? t.files.split('\n') : []
+  const last = read(lastOpened)
+  if (last && /\.cs$/i.test(last)) return last.slice(0, Math.max(0, last.lastIndexOf('/')))
+  return ['Assets/Scripts', 'Assets'].find((f) => files.some((p) => p.startsWith(`${f}/`))) ?? ''
+}
+
 export default function Panel() {
   return (
     <Stack gap="sm">
@@ -1102,10 +1115,20 @@ export default function Panel() {
           {read(reloading) || read(textBusy) ? <Spinner label="Refreshing" labelHidden /> : null}
         </Row>
         <Row gap="none">
+          <IconButton
+            icon="add"
+            label="New script"
+            tooltip="New C# script"
+            variant="ghost"
+            size="sm"
+            disabled={currentWorkspaceId() === null}
+            onPress={() => toggleNewScript(newScriptFolder())}
+          />
           <RevealButton />
           <IconButton icon="refresh" label="Refresh" tooltip="Refresh" variant="ghost" size="sm" onPress={refresh} />
         </Row>
       </Row>
+      <NewScript workspace={currentWorkspaceId} open={(path) => void openFile(path)} />
       <Body />
     </Stack>
   )
