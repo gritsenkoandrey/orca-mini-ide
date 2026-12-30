@@ -243,7 +243,8 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl+E', 'Recent files'],
   ['Ctrl+F · F3', 'Find in file'],
   ['Ctrl+Shift+F', 'Find in project'],
-  ['F12 · Ctrl+click · Alt+click', 'Go to declaration'],
+  ['F12', 'Go to declaration'],
+  ['Ctrl+click', 'Field: usages, class or method: declaration'],
   ['Shift+F12 · Alt+F7', 'Find usages'],
   ['Ctrl+Alt+B', 'Inheritors and implementations'],
   ['Alt+←', 'Back'],
@@ -1018,8 +1019,8 @@ $<HTMLButtonElement>('structure').addEventListener('click', () =>
 
 document.addEventListener('selectionchange', () => requestAnimationFrame(placeAddButton))
 scrollBox.addEventListener('mousedown', (e) => {
-  // With Ctrl or Alt the click goes to a declaration and the caret does not come here.
-  if (e.target === addButton || e.ctrlKey || e.metaKey || e.altKey) return
+  // With Ctrl the click goes to a declaration or lists usages; the caret does not come here.
+  if (e.target === addButton || e.ctrlKey || e.metaKey) return
   const line = (e.target as Element).closest?.('.ln') as HTMLElement | null
   if (line) setCurrent(Number(line.dataset.n))
 })

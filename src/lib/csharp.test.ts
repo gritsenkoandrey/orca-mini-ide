@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { codeOnly, declarationsOf, docAbove, foldRanges, outline, signatureAt, wordAt } from './csharp'
+import { codeOnly, declarationsOf, docAbove, foldRanges, outline, signatureAt, wordAt, isTypePosition } from './csharp'
 
 const source = `using UnityEngine;
 
@@ -156,4 +156,18 @@ test('parameters on their own lines belong to the method, wherever its bracket i
   }
   const unfinished = ['class A', '{', '    void M(', '    {', '    }', '    int b;', '}']
   assert.deepEqual(outline(unfinished).map((s) => s.name), ['A', 'M', 'b'])
+})
+
+test('isTypePosition tells a type from a field of the same name', () => {
+  const at = (line: string, from = 0) => isTypePosition(line, line.indexOf('Health', from), 'Health')
+  assert.equal(at('    public Health Health;'), true)
+  assert.equal(at('    public Health Health;', 14), false)
+  assert.equal(at('    Health[] all;'), true)
+  assert.equal(at('    Health? one;'), true)
+  assert.equal(at('    x = new Health();'), true)
+  assert.equal(at('    List<Health> list;'), true)
+  assert.equal(at('    Health += 1;'), false)
+  assert.equal(at('    if (Health is null) return;'), false)
+  assert.equal(at('    return Health;'), false)
+  assert.equal(at('    var a = b ? Health : c;'), false)
 })

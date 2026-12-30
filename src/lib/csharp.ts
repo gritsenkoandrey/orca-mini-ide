@@ -212,6 +212,17 @@ export function wordAt(line: string, col: number): { word: string; start: number
   return /^[A-Za-z_]/.test(word) ? { word, start } : null
 }
 
+/**
+ * True when the name stands where a type does (`Health Health;`, `new Health(`, `List<Health>`),
+ * so a field of the same name is not meant. `code` is the line with comments blanked.
+ */
+export function isTypePosition(code: string, start: number, name: string): boolean {
+  const before = code.slice(0, start)
+  const after = code.slice(start + name.length)
+  if (/\bnew\s+$/.test(before) || (/\w<\s*$/.test(before) && /^\s*[>,]/.test(after))) return true
+  return /^(?:<[\w\s,.<>[\]?]*>|\[[\s,]*\]|\?)*\s+(?!(?:is|as|in|and|or|when|switch|with)\b)[A-Za-z_]/.test(after)
+}
+
 /** Where declarations of `name` are, best first: types, then members. */
 export function declarationsOf(name: string, symbols: readonly CsSymbol[]): CsSymbol[] {
   const rank = (s: CsSymbol) => (['class', 'struct', 'interface', 'enum', 'record'].includes(s.kind) ? 0 : s.kind === 'namespace' ? 2 : 1)

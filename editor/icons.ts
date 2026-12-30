@@ -1,6 +1,6 @@
 // Inline SVG icons for the reader (24×24 grid, stroked with currentColor), and Rider-style symbol
 // icons: a colored circle with the kind's letter and, for non-public members, an access badge.
-import type { SymbolKind } from '../src/lib/csharp'
+import type { CsSymbol, SymbolKind } from '../src/lib/csharp'
 
 const PATHS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -68,6 +68,25 @@ const SYMBOL: Record<SymbolKind, [string, string]> = {
   field: ['f', '#c98d2e'],
   event: ['e', '#c9a227'],
   enumMember: ['v', '#c98d2e']
+}
+
+/**
+ * True when the name at `line`:`start` is a private member of a type in this file, so nothing
+ * outside the file can use it. `code` has comments and strings blanked. Not for a partial type
+ * (its other files may use it) or a member of something else (`other.speed`).
+ */
+export function isPrivateHere(code: readonly string[], symbols: readonly CsSymbol[], name: string, line: number, start: number): boolean {
+  if (code.some((l) => /\bpartial\s+(?:class|struct|record|interface)\b/.test(l))) return false
+  const before = (code[line - 1] ?? '').slice(0, start)
+  if (/\.\s*$/.test(before) && !/\bthis\s*\??\.\s*$/.test(before)) return false
+  const found = symbols.filter((s) => s.name === name && s.kind !== 'constructor')
+  return found.length > 0 && found.every((s) => {
+    if (s.kind !== 'field' && s.kind !== 'property' && s.kind !== 'method' && s.kind !== 'event') return false
+    // `int IUnit.Level` implements an interface: callers go through it.
+    if ((code[s.line - 1] ?? '')[s.col - 1] === '.') return false
+    const parent = symbols.slice(0, symbols.indexOf(s)).reverse().find((p) => p.depth < s.depth)
+    return parent?.kind !== 'interface' && accessOf(code[s.line - 1] ?? '', s.col, s.kind) === 'private'
+  })
 }
 
 /** The access a declaration line states before the name at `col`; C# members default to private. */

@@ -1,7 +1,7 @@
 // Getting around in the reader, Rider-style but without a compiler: find in file (Ctrl+F),
 // highlighting a word's other mentions, the file's structure (Ctrl+F12), go to declaration
-// (F12, Ctrl+click, Alt+click) and Git change marks in the gutter.
-import { braceFolds, codeOnly, declarationsOf, indentFolds, docAbove, foldRanges, outline, signatureAt, wordAt, type CsSymbol, type Fold, type SymbolKind } from '../src/lib/csharp'
+// (F12, Ctrl+click) and Git change marks in the gutter.
+import { braceFolds, codeOnly, declarationsOf, indentFolds, docAbove, foldRanges, isTypePosition, outline, signatureAt, wordAt, type CsSymbol, type Fold, type SymbolKind } from '../src/lib/csharp'
 import type { Declaration, ReaderLocation, ReaderMarks } from '../src/protocol'
 import type { HierMark, HierTarget } from '../src/lib/hierarchy'
 import { memberEnds, mentions, UNITY_MESSAGES, VISION_KINDS } from '../src/lib/vision'
@@ -10,7 +10,7 @@ import { matchedIndices, rank } from '../src/lib/fuzzy'
 import { languageOfPath, type Language } from '../src/lib/languages'
 import { diffLines, hunkAt, marksOf, type Hunk } from '../src/lib/diff'
 import { usesSummary, type Problem, type UnityUse } from '../src/lib/unity'
-import { accessOf, fileIcon, iconEl, svg, symbolIcon, type Access, type IconName } from './icons'
+import { accessOf, isPrivateHere, fileIcon, iconEl, svg, symbolIcon, type Access, type IconName } from './icons'
 import type { Point } from './selection'
 import { installDecor, type DecorOption } from './decorview'
 
@@ -856,7 +856,11 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     }
   }
 
-  async function goToDeclaration(at: Point): Promise<void> {
+  /**
+   * `clicked`: Ctrl+click, which lists the usages of a field or property, or of a name clicked at
+   * its own declaration, and otherwise goes to the declaration like F12.
+   */
+  async function goToDeclaration(at: Point, clicked = false): Promise<void> {
     if (!isCsharp()) {
       ctx.toast(`Go to declaration works in C# files; this is ${ctx.language().name}`)
       return
@@ -866,6 +870,12 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     if (!w) return
     const here = (s: CsSymbol) => s.line === at.line && s.col === w.start
     const local = declarationsOf(w.word, symbols)
+    const isValue = (d: { kind: string }) => d.kind === 'field' || d.kind === 'property'
+    const asType = isTypePosition(code[at.line - 1] ?? '', w.start, w.word)
+    if (clicked && (local.some(here) || (!asType && local.length > 0 && local.every(isValue)))) {
+      usagesAt(at)
+      return
+    }
     if (local.some(here)) {
       ctx.toast(`This is the declaration of ${w.word}`)
       return
@@ -873,7 +883,8 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     // A member of this file wins, as a call to it is what a reader most often follows.
     const member = local.find((s) => !TYPE_KINDS.has(s.kind) && s.kind !== 'namespace')
     const type = local.find((s) => TYPE_KINDS.has(s.kind))
-    if (type || member) {
+    // In `Health Health;` the first one is the class, wherever it is, not this field.
+    if (type || (member && !asType)) {
       jumpLocal((type ?? member)!.line)
       return
     }
@@ -888,6 +899,10 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       const found = answer.declarations
       if (!found.length) {
         ctx.toast(`${w.word} is not declared in the project's scripts: probably Unity or .NET`)
+        return
+      }
+      if (clicked && !asType && found.every(isValue)) {
+        usagesAt(at)
         return
       }
       const types = found.filter((d) => TYPE_KINDS.has(d.kind as SymbolKind))
@@ -934,6 +949,27 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     } catch (error) {
       ctx.toast((error as Error).message)
     }
+  }
+
+  /** Usages of the name at a place: a private member's only in this file, others' in all scripts. */
+  function usagesAt(at: Point): void {
+    const lines = ctx.lines()
+    const w = wordAt(lines[at.line - 1] ?? '', at.col)
+    if (!w || (isCsharp() && KEYWORDS.has(w.word))) return
+    const path = ctx.location()?.path
+    if (!path || !isCsharp() || !isPrivateHere(code, symbols, w.word, at.line, w.start)) {
+      void findUsages(w.word)
+      return
+    }
+    const matches = findAll(lines, w.word, { caseSensitive: true, wholeWord: true, limit: 2000 }).map((h) => ({
+      path,
+      line: h.line,
+      column: h.col + 1,
+      preview: (lines[h.line - 1] ?? '').trim()
+    }))
+    const items = groupedItems(matches)
+    const here = items.findIndex((i) => !i.file && (i.line ?? 0) >= at.line)
+    openPicker(`Usages of ${w.word} · ${matches.length} in this file (private)`, items, Math.max(0, here), matches.length > 8)
   }
 
   /** Matches as a list under file headers, the current file first. */
@@ -1992,8 +2028,8 @@ export function installNavigation(ctx: ReaderContext): Navigation {
 
   // ------------------------------------------------------------ mouse
 
-  /** Ctrl, Cmd or Alt held: a click goes to the declaration. */
-  const linkKey = (e: MouseEvent) => e.ctrlKey || e.metaKey || e.altKey
+  /** Ctrl or Cmd held: a click goes to the declaration or lists the usages. */
+  const linkKey = (e: MouseEvent) => e.ctrlKey || e.metaKey
 
   function pointFromMouse(e: MouseEvent): Point | null {
     const doc = document as Document & { caretRangeFromPoint?(x: number, y: number): Range | null }
@@ -2036,7 +2072,8 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     if (linkKey(e)) {
       e.preventDefault()
       highlight('mini-link', [])
-      void goToDeclaration(at)
+      // After this event: its other listeners close an open list.
+      setTimeout(() => void goToDeclaration(at, true), 0)
     }
   })
   ctx.scrollBox.addEventListener('mouseup', () => {
@@ -2104,9 +2141,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
     refreshVision(1200)
   })
   document.addEventListener('keyup', (e) => {
-    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt') {
-      // On Windows a released Alt moves the focus to the window's menu.
-      if (e.key === 'Alt' && ctx.codeBox.classList.contains('linking')) e.preventDefault()
+    if (e.key === 'Control' || e.key === 'Meta') {
       ctx.codeBox.classList.remove('linking')
       highlight('mini-link', [])
     }
@@ -2214,8 +2249,7 @@ export function installNavigation(ctx: ReaderContext): Navigation {
       } else if (ctrl && e.key === 'F12') {
         openStructure()
       } else if ((e.key === 'F12' && e.shiftKey && !ctrl) || (e.key === 'F7' && e.altKey)) {
-        const w = caret && wordAt(ctx.lines()[caret.line - 1] ?? '', caret.col)
-        if (w) void findUsages(w.word)
+        if (caret) usagesAt(caret)
       } else if (e.key === 'F12' && !ctrl) {
         if (caret) void goToDeclaration(caret)
       } else if (e.key === 'F7' && !ctrl && !e.altKey) {
