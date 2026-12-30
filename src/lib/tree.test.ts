@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { ancestorKeys, buildIndex, countDirs, dirKey, fileKey, filePathOf, toItems } from './tree'
+import { ancestorKeys, buildIndex, countDirs, dirKey, fileKey, filePathOf, flatten, toItems } from './tree'
 
 const FILES = ['Assets/Scripts/UI/Menu.cs', 'Assets/Scripts/Player.cs', 'Assets/Scripts/ai.cs', 'Readme.cs', 'Assets/a10.cs', 'Assets/a2.cs']
 
@@ -49,4 +49,18 @@ test('a chain of single folders shares a row; counts cover the folders below', (
   assert.deepEqual(items.map((i) => [i.key, i.label, i.description]), [['d:editor', 'editor', '1'], ['d:src/lib', 'src/lib', '2']])
   assert.deepEqual(items[1].children?.map((i) => i.key), ['d:src/lib/deep', 'f:src/lib/a.ts'])
   assert.equal(toItems(index, new Set())[0].description, undefined)
+})
+
+test('flatten lists the shown rows top to bottom with their depth', () => {
+  const rows = flatten(toItems(buildIndex(FILES), new Set([dirKey('Assets')])))
+  assert.deepEqual(
+    rows.map((r) => [r.item.label, r.depth, r.open]),
+    [
+      ['Assets', 0, true],
+      ['Scripts', 1, false],
+      ['a2.cs', 1, undefined],
+      ['a10.cs', 1, undefined],
+      ['Readme.cs', 0, undefined]
+    ]
+  )
 })

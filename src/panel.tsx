@@ -26,7 +26,8 @@ import {
 } from 'orca'
 import { filterByName } from './lib/filter'
 import { decodeChanges, KIND_TITLES, type Change, type ChangeKind } from './lib/changes'
-import { ancestorKeys, buildIndex, fileKey, filePathOf, toItems, type Decorate, type FileChildren } from './lib/tree'
+import { ancestorKeys, buildIndex, fileKey, filePathOf, flatten, toItems, type Decorate, type FileChildren } from './lib/tree'
+import { ChangedList, MAX_COLORED_ROWS } from './panel-changes'
 import type { GitAnswer, TextSearchAnswer, ToolsInfo, WorkspaceAnswer } from './protocol'
 import { GitView, gitChanged, gitCount, gitShown, refreshGit, setupGit } from './panel-git'
 import { ConsoleView, ErrorsView, UnityBar, errorCount, pollUnity, setupUnity, unityEditor, view } from './panel-unity'
@@ -181,13 +182,17 @@ function lineCounts(added: number, removed: number): string {
   return [added ? `+${added}` : '', removed ? `−${removed}` : ''].filter(Boolean).join(' ')
 }
 
+/** Where a renamed file came from: the old name, with its folder when that changed too; '' for other changes. */
+function renamedFrom(change: Change): string {
+  if (change.kind !== 'R' || !change.oldPath) return ''
+  return folderOf(change.oldPath) === folderOf(change.path) ? baseName(change.oldPath) : change.oldPath
+}
+
 /** The letter, as in VS Code (the line under the tree spells them out), the changed lines, and for a rename where it came from. */
 export function describeChange(change: Change): string {
   const lines = lineCounts(change.added ?? 0, change.removed ?? 0)
-  const base = `${change.kind === '!' ? '! conflict' : change.kind}${lines && ` ${lines}`}`
-  if (change.kind !== 'R' || !change.oldPath) return base
-  const from = folderOf(change.oldPath) === folderOf(change.path) ? baseName(change.oldPath) : change.oldPath
-  return `${base} ← ${from}`
+  const from = renamedFrom(change)
+  return `${change.kind === '!' ? '! conflict' : change.kind}${lines && ` ${lines}`}${from && ` ← ${from}`}`
 }
 
 /** "11 changed: 7 modified, 4 untracked · +120 −8". */
@@ -988,6 +993,8 @@ function TreeView() {
     : changedMode
       ? changeSummary(read(changes))
       : `${count} ${noun}`
+  // `Tree` has no colors, so changed files get a list of their own; a huge one would not fit in a panel.
+  const rows = changedMode ? flatten(read(items)) : []
   return (
     <Stack gap="sm">
       {notice ? (
@@ -1000,16 +1007,28 @@ function TreeView() {
           {`The project is too large: showing the first ${t.count}. Exclude folders in the settings.`}
         </Callout>
       ) : null}
-      <Tree
-        label={changedMode ? 'Changed scripts' : 'Project scripts'}
-        items={read(items)}
-        expanded={[...read(openKeys)]}
-        selected={read(selectedInView) || undefined}
-        maxHeight="none"
-        onToggle={onToggle}
-        onSelect={onSelect}
-        onAction={onAction}
-      />
+      {changedMode && rows.length <= MAX_COLORED_ROWS ? (
+        <ChangedList
+          rows={rows}
+          changeOf={(key) => read(changeByPath).get(filePathOf(key) ?? '')}
+          icons={KIND_ICONS}
+          renamedFrom={renamedFrom}
+          selected={read(selectedInView)}
+          onToggle={onToggle}
+          onSelect={onSelect}
+        />
+      ) : (
+        <Tree
+          label={changedMode ? 'Changed scripts' : 'Project scripts'}
+          items={read(items)}
+          expanded={[...read(openKeys)]}
+          selected={read(selectedInView) || undefined}
+          maxHeight="none"
+          onToggle={onToggle}
+          onSelect={onSelect}
+          onAction={onAction}
+        />
+      )}
       <Text muted size="xs">
         {footer}
       </Text>

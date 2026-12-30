@@ -168,6 +168,26 @@ function itemOf(view: Awaited<ReturnType<typeof mount>>, key: string): Record<st
   return walk(find(view.tree())?.props?.items)
 }
 
+type View = Awaited<ReturnType<typeof mount>>
+
+/** The colored "Changed" list as `tone: text` lines, row by row. */
+function changedRows(view: View): string[] {
+  const rows: string[] = []
+  const texts = (node: any): string => (typeof node === 'object' && node ? (node.children ?? []).map(texts).join('') : String(node ?? ''))
+  const parts = (node: any): string[] => {
+    if (!node || typeof node !== 'object') return []
+    if (node.type === 'Button' || node.type === 'Text') return [`${node.props?.tone ?? '-'}: ${texts(node)}`]
+    return (node.children ?? []).flatMap(parts)
+  }
+  const walk = (node: any): void => {
+    if (!node || typeof node !== 'object') return
+    if (node.type === 'Box' && node.props?.radius === 'sm' && node.props?.direction === 'row') rows.push(parts(node).join(' | '))
+    else for (const child of node.children ?? []) walk(child)
+  }
+  walk(view.tree())
+  return rows
+}
+
 test('"Changed" shows only changed scripts, opens their folders, and marks each change', async () => {
   const view = await mount(panel, {
     host: host({ 'git.status': ({ workspaceId }) => gitOf(workspaceId, CHANGES, 7), 'file.open': () => ({ opened: true }) })
@@ -183,17 +203,21 @@ test('"Changed" shows only changed scripts, opens their folders, and marks each 
   await view.select(TABS, 'changed')
   assert.equal(view.persisted.workspace['filter.changed'], true)
   assert.ok(view.find({ text: '3 changed: 1 modified, 1 deleted, 1 renamed · +12 −10' }))
-  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Menu.cs'), undefined)
-  assert.equal(itemOf(view, 'f:Assets/Scripts/UI/Renamed.cs')?.description, 'R ← Old.cs')
-  assert.equal(itemOf(view, 'd:Assets/Scripts')?.description, '3')
-  const gone = itemOf(view, 'f:Assets/Scripts/Gone.cs')
-  assert.equal(gone?.description, 'D −7')
-  assert.equal(gone?.disabled, true)
+  assert.deepEqual(changedRows(view), [
+    '-: ▾ | -: Assets/Scripts | -: 3',
+    '-: ▾ | -: UI | -: 2',
+    'warning: Player.cs | warning: M | success: +12 | danger: −3',
+    'accent: Renamed.cs | accent: R | -: ← Old.cs',
+    'danger: Gone.cs | danger: D | danger: −7'
+  ])
 
   // A deleted file is never opened.
   const before = view.host.calls.length
-  await view.activateItem(TREE, 'f:Assets/Scripts/Gone.cs').catch(() => undefined)
+  await view.press({ text: 'Gone.cs' })
   assert.ok(!JSON.stringify(view.host.calls.slice(before)).includes('file.open'))
+  await view.press({ text: 'Player.cs' })
+  assert.ok(JSON.stringify(view.host.calls.slice(before)).includes('file.open'))
+  assert.equal(view.persisted.workspace['tree.selected'], 'f:Assets/Scripts/UI/Player.cs')
 
   await view.select(TABS, 'all')
   assert.ok(view.find({ text: '3 scripts' }))
@@ -208,9 +232,38 @@ test('folders opened by the filter can still be closed', async () => {
     persisted: { workspace: { 'filter.changed': true } }
   })
   await view.emit('workspace.changed', context('a'))
-  assert.ok(view.expandedOf(TREE).includes('d:Assets/Scripts/UI'))
-  await view.collapse(TREE, 'd:Assets/Scripts/UI')
-  assert.ok(!view.expandedOf(TREE).includes('d:Assets/Scripts/UI'))
+  assert.ok(view.find({ text: 'Player.cs' }))
+  await view.press({ text: 'UI' })
+  assert.equal(view.find({ text: 'Player.cs' }), null)
+  assert.ok(view.find({ text: 'Gone.cs' }))
+  await view.press({ text: 'UI' })
+  assert.ok(view.find({ text: 'Player.cs' }))
+  await view.unmount()
+})
+
+test('new and conflicted files have their colors, and a huge change list falls back to the tree', async () => {
+  const kinds: Change[] = [
+    { path: 'A.cs', kind: 'A', deleted: false, added: 5, removed: 0 },
+    { path: 'B.cs', kind: 'U', deleted: false },
+    { path: 'C.cs', kind: '!', deleted: false }
+  ]
+  const many = Array.from({ length: 251 }, (_, i): Change => ({ path: `S${i}.cs`, kind: 'M', deleted: false, added: 1, removed: 1 }))
+  const view = await mount(panel, {
+    host: host({ 'git.status': ({ workspaceId }) => gitOf(workspaceId, workspaceId === 'b' ? many : kinds) }),
+    persisted: { workspace: { 'filter.changed': true } }
+  })
+  await view.emit('workspace.changed', context('a'))
+  assert.deepEqual(changedRows(view), ['success: A.cs | success: A | success: +5', 'success: B.cs | success: U', 'danger: C.cs | danger: ! conflict'])
+  await view.emit('workspace.changed', context('b'))
+  await view.select(TABS, 'changed')
+  assert.equal(itemOf(view, 'f:S0.cs')?.description, 'M +1 −1')
+
+  // The largest colored list still fits in a panel.
+  many.pop()
+  await view.post('project.changed', { workspaceId: 'b', paths: [], structure: false, git: true })
+  assert.equal(changedRows(view).length, 250)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
 
@@ -275,8 +328,8 @@ test('name search works inside "Changed"', async () => {
   await view.emit('workspace.changed', context('a'))
   await view.type(SEARCH, 'player')
   assert.ok(view.find({ text: 'Found 1 of 3 changed scripts' }))
-  assert.ok(itemOf(view, 'f:Assets/Scripts/UI/Player.cs'))
-  assert.equal(itemOf(view, 'f:Assets/Scripts/Character/Player.cs'), undefined)
+  assert.equal(changedRows(view).filter((row) => row.includes('.cs')).length, 1)
+  assert.ok(view.find({ text: 'Player.cs' }))
   await view.type(SEARCH, 'menu', { replace: true })
   assert.match(String(view.summary()), /Nothing found/)
   await view.unmount()

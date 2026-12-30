@@ -104,6 +104,16 @@ export function toItems(
   return items
 }
 
+export type FlatRow = { item: TreeItem; depth: number; /** Undefined for a row that does not open. */ open?: boolean }
+
+/** The rows a tree shows, top to bottom, for a list drawn without `Tree`. */
+export function flatten(items: readonly TreeItem[], depth = 0): FlatRow[] {
+  return items.flatMap((item) => {
+    if (item.children) return [{ item, depth, open: true }, ...flatten(item.children, depth + 1)]
+    return [item.hasChildren ? { item, depth, open: false } : { item, depth }]
+  })
+}
+
 /** Folder keys from the root down to a file's parent, for revealing it. */
 export function ancestorKeys(filePath: string): string[] {
   const parts = filePath.split('/').slice(0, -1)
